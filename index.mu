@@ -7,7 +7,7 @@ print("#!c=0")
 token = os.environ.get("var_session", "")
 user  = m.get_session_user(token)
 
-m.print_header(m.site_description)
+m.print_header()
 print(m.nav_bar(user, token))
 
 visible_ids = {c["id"] for c in m.get_visible_categories(user)}
