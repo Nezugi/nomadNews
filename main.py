@@ -1172,6 +1172,99 @@ def get_recent_comments(category_id, limit=50):
 
 
 # ─────────────────────────────────────────────
+# Reading Lists
+# ─────────────────────────────────────────────
+def create_list(user_id, name):
+    con = get_db()
+    con.execute("INSERT INTO lists(user_id,name) VALUES(?,?)", (user_id, escape_micron(name)[:60]))
+    list_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+    con.commit()
+    con.close()
+    return list_id
+
+
+def get_user_lists(user_id):
+    con = get_db()
+    rows = con.execute("SELECT * FROM lists WHERE user_id=? ORDER BY created_at DESC", (user_id,)).fetchall()
+    con.close()
+    return rows
+
+
+def get_list(list_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM lists WHERE id=?", (list_id,)).fetchone()
+    con.close()
+    return row
+
+
+def delete_list(list_id):
+    con = get_db()
+    con.execute("DELETE FROM list_items WHERE list_id=?", (list_id,))
+    con.execute("DELETE FROM lists WHERE id=?", (list_id,))
+    con.commit()
+    con.close()
+
+
+def add_to_list(list_id, article_id):
+    con = get_db()
+    con.execute("INSERT OR IGNORE INTO list_items(list_id,article_id) VALUES(?,?)", (list_id, article_id))
+    con.commit()
+    con.close()
+
+
+def remove_from_list(list_id, article_id):
+    con = get_db()
+    con.execute("DELETE FROM list_items WHERE list_id=? AND article_id=?", (list_id, article_id))
+    con.commit()
+    con.close()
+
+
+def get_list_items(list_id):
+    con = get_db()
+    rows = con.execute("""
+        SELECT a.* FROM articles a JOIN list_items li ON li.article_id=a.id
+        WHERE li.list_id=? ORDER BY li.added_at DESC
+    """, (list_id,)).fetchall()
+    con.close()
+    return rows
+
+
+def is_in_list(list_id, article_id):
+    con = get_db()
+    row = con.execute(
+        "SELECT 1 FROM list_items WHERE list_id=? AND article_id=?", (list_id, article_id)
+    ).fetchone()
+    con.close()
+    return row is not None
+
+
+# ─────────────────────────────────────────────
+# Search
+# ─────────────────────────────────────────────
+def search_articles(user, query, limit=50):
+    query = query.strip()
+    if not query:
+        return []
+    visible_ids = {c["id"] for c in get_visible_categories(user)}
+    if not visible_ids:
+        return []
+    like = f"%{query}%"
+    con = get_db()
+    placeholders = ",".join("?" * len(visible_ids))
+    rows = con.execute(f"""
+        SELECT DISTINCT a.* FROM articles a
+        LEFT JOIN article_tags at ON at.article_id=a.id
+        LEFT JOIN tags t ON t.id=at.tag_id
+        WHERE a.status='published' AND (a.publish_at IS NULL OR a.publish_at <= ?)
+        AND a.category_id IN ({placeholders})
+        AND (a.title LIKE ? OR a.body LIKE ? OR t.name LIKE ?)
+        ORDER BY a.published_at DESC LIMIT ?
+    """, [_now(), *visible_ids, like, like, like, limit]).fetchall()
+    con.close()
+    return rows
+
+
+# ─────────────────────────────────────────────
 # Settings
 # ─────────────────────────────────────────────
 def get_setting(key, default=""):

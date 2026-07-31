@@ -89,7 +89,31 @@ if art["sources"]:
 
 can_edit = user and ((is_owner and m.can_edit_own(user, cat["id"])) or m.can_edit_others(user, cat["id"]))
 if can_edit:
-    print(f"`[Edit`{m.page_path}/edit_article.mu`id={aid}|session={token}]")
+    print(f"`[Edit`{m.page_path}/edit_article.mu`id={aid}|session={token}]  ", end="")
+
+print(f"`[Share`{m.page_path}/share.mu`id={aid}|session={token}]")
+print()
+
+# ─── Save to list ─────────────────────────────────────────────────────────────
+if user and m.can_create_list(user):
+    list_action = os.environ.get("var_action", "")
+    if list_action == "add_to_list":
+        lid = int(os.environ.get("var_lid", "0"))
+        target_list = m.get_list(lid)
+        if target_list and target_list["user_id"] == user["id"]:
+            m.add_to_list(lid, aid)
+            m.success(f"Added to {target_list['name']}.")
+
+    user_lists = m.get_user_lists(user["id"])
+    print(">>Save to List")
+    if not user_lists:
+        print(f"`F777No lists yet.`f  `[Create one`{m.page_path}/my_lists.mu`session={token}]")
+    else:
+        for lst in user_lists:
+            if m.is_in_list(lst["id"], aid):
+                print(f"`F1a6✓ {lst['name']}`f")
+            else:
+                print(f"`[+ {lst['name']}`{m.page_path}/article.mu`id={aid}|action=add_to_list|lid={lst['id']}|session={token}]")
     print()
 
 # ─── Comments ─────────────────────────────────────────────────────────────────
