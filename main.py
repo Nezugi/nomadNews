@@ -571,6 +571,21 @@ def is_editor_anywhere(user):
     return row is not None
 
 
+def can_moderate_anywhere(user):
+    """True if the user holds can_moderate_comments in at least one category."""
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    con = get_db()
+    row = con.execute(
+        "SELECT 1 FROM category_permissions WHERE user_id=? AND can_moderate_comments LIMIT 1",
+        (user["id"],)
+    ).fetchone()
+    con.close()
+    return row is not None
+
+
 def get_editor_categories(user):
     """Categories where the user holds at least one editorial right."""
     if not user:
@@ -1068,6 +1083,95 @@ def reject_application(app_id, reviewer_id):
 
 
 # ─────────────────────────────────────────────
+# Comments & Voting
+# ─────────────────────────────────────────────
+def create_comment(article_id, parent_id, user_id, body):
+    con = get_db()
+    con.execute(
+        "INSERT INTO comments(article_id,parent_id,user_id,body) VALUES(?,?,?,?)",
+        (article_id, parent_id, user_id, escape_micron(body)[:500])
+    )
+    comment_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+    con.commit()
+    con.close()
+    return comment_id
+
+
+def get_comment(comment_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM comments WHERE id=?", (comment_id,)).fetchone()
+    con.close()
+    return row
+
+
+def get_comments_for_article(article_id):
+    """Flat list ordered by creation time — caller builds the reply tree from parent_id."""
+    con = get_db()
+    rows = con.execute(
+        "SELECT * FROM comments WHERE article_id=? ORDER BY created_at", (article_id,)
+    ).fetchall()
+    con.close()
+    return rows
+
+
+def get_comment_score(comment_id):
+    con = get_db()
+    row = con.execute(
+        "SELECT COALESCE(SUM(value),0) as s FROM comment_votes WHERE comment_id=?", (comment_id,)
+    ).fetchone()
+    con.close()
+    return row["s"]
+
+
+def get_user_vote(comment_id, user_id):
+    con = get_db()
+    row = con.execute(
+        "SELECT value FROM comment_votes WHERE comment_id=? AND user_id=?", (comment_id, user_id)
+    ).fetchone()
+    con.close()
+    return row["value"] if row else 0
+
+
+def vote_comment(comment_id, user_id, value):
+    """value is +1 or -1. Casting the same vote again removes it (toggle off);
+    casting the opposite vote flips it."""
+    con = get_db()
+    current = con.execute(
+        "SELECT value FROM comment_votes WHERE comment_id=? AND user_id=?", (comment_id, user_id)
+    ).fetchone()
+    if current and current["value"] == value:
+        con.execute("DELETE FROM comment_votes WHERE comment_id=? AND user_id=?", (comment_id, user_id))
+    else:
+        con.execute("""
+            INSERT INTO comment_votes(comment_id,user_id,value) VALUES(?,?,?)
+            ON CONFLICT(comment_id,user_id) DO UPDATE SET value=excluded.value
+        """, (comment_id, user_id, value))
+    con.commit()
+    con.close()
+
+
+def delete_comment(comment_id):
+    """Soft delete — the row (and thread position) stays, body is replaced on render."""
+    con = get_db()
+    con.execute("UPDATE comments SET is_deleted=1 WHERE id=?", (comment_id,))
+    con.commit()
+    con.close()
+
+
+def get_recent_comments(category_id, limit=50):
+    """For moderation: recent non-deleted comments on articles within this category."""
+    con = get_db()
+    rows = con.execute("""
+        SELECT c.*, a.title as article_title FROM comments c
+        JOIN articles a ON a.id = c.article_id
+        WHERE a.category_id=? AND c.is_deleted=0
+        ORDER BY c.created_at DESC LIMIT ?
+    """, (category_id, limit)).fetchall()
+    con.close()
+    return rows
+
+
+# ─────────────────────────────────────────────
 # Settings
 # ─────────────────────────────────────────────
 def get_setting(key, default=""):
@@ -1110,6 +1214,8 @@ def nav_bar(user, token="", back_url=None):
             parts.append(f"`[Submit Article`{page_path}/submit_article.mu`session={token}]")
         if is_editor_anywhere(user):
             parts.append(f"`[Review Queue`{page_path}/review_queue.mu`session={token}]")
+        if can_moderate_anywhere(user):
+            parts.append(f"`[Moderate Comments`{page_path}/moderate_comments.mu`session={token}]")
         parts.append(f"`[My Lists`{page_path}/my_lists.mu`session={token}]")
     if user and user["is_admin"]:
         parts.append(f"`F1a6`[Admin`{page_path}/admin/admin.mu`session={token}]`f")

@@ -92,4 +92,98 @@ if can_edit:
     print(f"`[Edit`{m.page_path}/edit_article.mu`id={aid}|session={token}]")
     print()
 
+# ─── Comments ─────────────────────────────────────────────────────────────────
+action = os.environ.get("var_action", "")
+posted_comment = False
+
+if action == "vote" and user and m.can_vote(user):
+    cid = int(os.environ.get("var_cid", "0"))
+    value = int(os.environ.get("var_value", "0"))
+    if value in (1, -1) and m.get_comment(cid):
+        m.vote_comment(cid, user["id"], value)
+
+if action == "delete_comment" and user:
+    cid = int(os.environ.get("var_cid", "0"))
+    target = m.get_comment(cid)
+    if target and (target["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
+        m.delete_comment(cid)
+
+if action == "comment" and user and m.can_comment(user):
+    body = os.environ.get("field_body", "").strip()
+    parent_raw = os.environ.get("var_reply", "")
+    parent_id = int(parent_raw) if parent_raw.isdigit() else None
+    if body:
+        m.create_comment(aid, parent_id, user["id"], body)
+        posted_comment = True
+
+reply_raw = os.environ.get("var_reply", "")
+reply_id = int(reply_raw) if reply_raw.isdigit() and not posted_comment else None
+
+print(">>Comments")
+print()
+
+all_comments = m.get_comments_for_article(aid)
+by_id = {c["id"]: c for c in all_comments}
+children = {}
+for c in all_comments:
+    children.setdefault(c["parent_id"], []).append(c["id"])
+
+
+def render_comment(cid, depth):
+    c = by_id[cid]
+    indent = "  " * depth
+    if c["is_deleted"]:
+        print(f"{indent}`F777[deleted]`f")
+        print()
+    else:
+        author = m.get_user_by_id(c["user_id"])
+        aname = author["username"] if author else "?"
+        score = m.get_comment_score(cid)
+        print(f"{indent}`!{aname}`!  `F777{m.fmt_time(c['created_at'])}`f")
+        for line in c["body"].split("\n"):
+            print(f"{indent}{line}")
+        if user and m.can_vote(user):
+            my_vote = m.get_user_vote(cid, user["id"])
+            up = "`F1a6▲`f" if my_vote == 1 else "▲"
+            down = "`Ff55▼`f" if my_vote == -1 else "▼"
+            print(f"{indent}`[{up}`{m.page_path}/article.mu`id={aid}|action=vote|cid={cid}|value=1|session={token}]  "
+                  f"{score}  "
+                  f"`[{down}`{m.page_path}/article.mu`id={aid}|action=vote|cid={cid}|value=-1|session={token}]", end="")
+        else:
+            print(f"{indent}score: {score}", end="")
+        if user and m.can_comment(user):
+            print(f"  `[Reply`{m.page_path}/article.mu`id={aid}|reply={cid}|session={token}]", end="")
+        if user and (c["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
+            print(f"  `[Delete`{m.page_path}/article.mu`id={aid}|action=delete_comment|cid={cid}|session={token}]", end="")
+        print()
+        print()
+    for child_id in children.get(cid, []):
+        render_comment(child_id, depth + 1)
+
+
+top_level = children.get(None, [])
+if not top_level:
+    print("`F777No comments yet.`f")
+    print()
+for cid in top_level:
+    render_comment(cid, 0)
+
+if reply_id and reply_id in by_id:
+    print(">>Reply")
+    print(f"`[Cancel`{m.page_path}/article.mu`id={aid}|session={token}]")
+elif not user:
+    print("`F777Log in to comment.`f")
+elif not m.can_comment(user):
+    print("`F777You don't have permission to comment.`f")
+else:
+    print(">>Post a Comment")
+
+if user and m.can_comment(user):
+    print("`B333`<60|body`>`b")
+    if reply_id and reply_id in by_id:
+        print(f"`[Submit Reply`{m.page_path}/article.mu`*|id={aid}|action=comment|reply={reply_id}|session={token}]")
+    else:
+        print(f"`[Post Comment`{m.page_path}/article.mu`*|id={aid}|action=comment|session={token}]")
+print()
+
 m.print_footer()
