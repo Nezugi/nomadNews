@@ -1,0 +1,1253 @@
+#!/usr/bin/env python3
+# nomadNews — main.py
+# Central library: Database, Sessions, Permissions, Helper functions
+# Used by all .mu pages via: import sys, os; sys.path.insert(0, os.path.dirname(__file__)); import main as m
+
+import sqlite3
+import hashlib
+import secrets
+import os
+from datetime import datetime, timedelta, timezone
+
+# ─────────────────────────────────────────────
+# CONFIGURATION — adjust here
+# ─────────────────────────────────────────────
+storage_path = "/home/user/.nomadNews"        # Path to database — specify actual user!
+page_path    = ":/page/news"                  # Node path — must start with :
+site_name        = "nomadNews"                    # Display name
+site_description = "Community news portal"        # Short description
+node_homepage = ":/page/index.mu"             # Node homepage
+
+SESSION_TTL_DAYS   = 7
+BREAKING_NEWS_TTL_HOURS = 24
+MAX_BREAKING_NEWS  = 3
+# ─────────────────────────────────────────────
+
+DB_PATH = os.path.join(storage_path, "news.db")
+
+
+def get_db():
+    os.makedirs(storage_path, exist_ok=True)
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA foreign_keys=ON")
+    return con
+
+
+def init_db():
+    con = get_db()
+    c = con.cursor()
+
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS users (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        username      TEXT    NOT NULL UNIQUE,
+        pw_hash       TEXT    NOT NULL,
+        pw_salt       TEXT    NOT NULL,
+        identity_hash TEXT    DEFAULT '',
+        display_name  TEXT    DEFAULT '',
+        bio           TEXT    DEFAULT '',
+        lxmf_address  TEXT    DEFAULT '',
+        editor_title  TEXT    DEFAULT '',
+        is_admin      INTEGER DEFAULT 0,
+        registered_at TEXT    DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_permissions (
+        user_id            INTEGER PRIMARY KEY REFERENCES users(id),
+        can_comment        INTEGER DEFAULT 0,
+        can_vote           INTEGER DEFAULT 0,
+        can_submit_article INTEGER DEFAULT 0,
+        can_create_list    INTEGER DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS groups (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        name        TEXT    NOT NULL UNIQUE,
+        description TEXT    DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS user_groups (
+        user_id  INTEGER NOT NULL REFERENCES users(id),
+        group_id INTEGER NOT NULL REFERENCES groups(id),
+        PRIMARY KEY (user_id, group_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS categories (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug        TEXT    NOT NULL UNIQUE,
+        name        TEXT    NOT NULL,
+        description TEXT    DEFAULT '',
+        icon        TEXT    DEFAULT '*',
+        color       TEXT    DEFAULT '777',
+        sort_order  INTEGER DEFAULT 0,
+        visibility  TEXT    DEFAULT 'public'   -- 'public' | 'restricted'
+    );
+
+    CREATE TABLE IF NOT EXISTS category_groups (
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        group_id    INTEGER NOT NULL REFERENCES groups(id),
+        PRIMARY KEY (category_id, group_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS category_permissions (
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        category_id         INTEGER NOT NULL REFERENCES categories(id),
+        can_write           INTEGER DEFAULT 0,
+        can_publish         INTEGER DEFAULT 0,
+        can_edit_own        INTEGER DEFAULT 0,
+        can_edit_others      INTEGER DEFAULT 0,
+        can_delete          INTEGER DEFAULT 0,
+        can_breaking_news   INTEGER DEFAULT 0,
+        can_approve_editors INTEGER DEFAULT 0,
+        can_moderate_comments INTEGER DEFAULT 0,
+        PRIMARY KEY (user_id, category_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS tags (
+        id   INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT    NOT NULL UNIQUE
+    );
+
+    CREATE TABLE IF NOT EXISTS articles (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        category_id     INTEGER NOT NULL REFERENCES categories(id),
+        title           TEXT    NOT NULL,
+        teaser          TEXT    DEFAULT '',
+        body            TEXT    NOT NULL,
+        sources         TEXT    DEFAULT '',
+        author_mode     TEXT    NOT NULL DEFAULT 'self',   -- 'self' | 'other'
+        author_name     TEXT    DEFAULT '',
+        submitted_by    INTEGER NOT NULL REFERENCES users(id),
+        status          TEXT    NOT NULL DEFAULT 'pending', -- pending|scheduled|published|rejected|withdrawn
+        publish_at      TEXT    DEFAULT NULL,
+        published_at    TEXT    DEFAULT NULL,
+        rejection_reason TEXT   DEFAULT '',
+        reviewed_by     INTEGER REFERENCES users(id),
+        reviewed_at     TEXT    DEFAULT NULL,
+        is_breaking     INTEGER DEFAULT 0,
+        breaking_set_at TEXT    DEFAULT NULL,
+        pinned_until    TEXT    DEFAULT NULL,
+        views           INTEGER DEFAULT 0,
+        edited_at       TEXT    DEFAULT NULL,
+        edited_by       INTEGER REFERENCES users(id),
+        withdrawn_reason TEXT   DEFAULT '',
+        withdrawn_by    INTEGER REFERENCES users(id),
+        withdrawn_at    TEXT    DEFAULT NULL,
+        created_at      TEXT    DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS article_tags (
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        tag_id     INTEGER NOT NULL REFERENCES tags(id),
+        PRIMARY KEY (article_id, tag_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS article_views (
+        article_id  INTEGER NOT NULL REFERENCES articles(id),
+        viewer_key  TEXT    NOT NULL,
+        viewed_date TEXT    NOT NULL,
+        PRIMARY KEY (article_id, viewer_key, viewed_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS comments (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        parent_id  INTEGER REFERENCES comments(id),
+        user_id    INTEGER NOT NULL REFERENCES users(id),
+        body       TEXT    NOT NULL,
+        is_deleted INTEGER DEFAULT 0,
+        created_at TEXT    DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS comment_votes (
+        comment_id INTEGER NOT NULL REFERENCES comments(id),
+        user_id    INTEGER NOT NULL REFERENCES users(id),
+        value      INTEGER NOT NULL,   -- 1 or -1
+        PRIMARY KEY (comment_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS editor_applications (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id     INTEGER NOT NULL REFERENCES users(id),
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        message     TEXT    DEFAULT '',
+        status      TEXT    NOT NULL DEFAULT 'pending',  -- pending|approved|rejected
+        reviewed_by INTEGER REFERENCES users(id),
+        reviewed_at TEXT    DEFAULT NULL,
+        created_at  TEXT    DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS lists (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id    INTEGER NOT NULL REFERENCES users(id),
+        name       TEXT    NOT NULL,
+        created_at TEXT    DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS list_items (
+        list_id    INTEGER NOT NULL REFERENCES lists(id),
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        added_at   TEXT    DEFAULT (datetime('now')),
+        PRIMARY KEY (list_id, article_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+        token      TEXT    PRIMARY KEY,
+        user_id    INTEGER NOT NULL REFERENCES users(id),
+        expires_at TEXT    NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT DEFAULT ''
+    );
+    """)
+
+    con.commit()
+
+    # Seed default categories on first run
+    if not c.execute("SELECT id FROM categories LIMIT 1").fetchone():
+        c.executemany(
+            "INSERT INTO categories (slug,name,icon,color,sort_order) VALUES (?,?,?,?,?)",
+            [
+                ("lokal",     "Lokal",         "@", "4af", 1),
+                ("politik",   "Politik",       "#", "ca4", 2),
+                ("technik",   "Technik",       "~", "4be", 3),
+                ("gemeinschaft", "Gemeinschaft", "+", "1a6", 4),
+                ("diverses",  "Diverses",      "*", "777", 5),
+            ]
+        )
+        con.commit()
+
+    con.close()
+
+
+def _migrate_column(cursor, table, column, col_def):
+    existing = [r[1] for r in cursor.execute(f"PRAGMA table_info({table})")]
+    if column not in existing:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+
+
+# ─────────────────────────────────────────────
+# Passive Cleanup — on every import
+# ─────────────────────────────────────────────
+def cleanup():
+    now = _now()
+    con = get_db()
+    con.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+    con.commit()
+    con.close()
+
+
+# ─────────────────────────────────────────────
+# Password
+# ─────────────────────────────────────────────
+def hash_password(password, salt=None):
+    if salt is None:
+        salt = secrets.token_hex(16)
+    h = hashlib.sha256((salt + password).encode()).hexdigest()
+    return h, salt
+
+
+def check_password(password, pw_hash, pw_salt):
+    h, _ = hash_password(password, pw_salt)
+    return h == pw_hash
+
+
+# ─────────────────────────────────────────────
+# Sessions
+# ─────────────────────────────────────────────
+def create_session(user_id):
+    token = secrets.token_hex(32)
+    expires = (_dt_now() + timedelta(days=SESSION_TTL_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+    con = get_db()
+    con.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)",
+                (token, user_id, expires))
+    con.commit()
+    con.close()
+    return token
+
+
+def get_session_user(token):
+    if not token:
+        return None
+    con = get_db()
+    row = con.execute(
+        "SELECT u.* FROM sessions s JOIN users u ON s.user_id=u.id "
+        "WHERE s.token=? AND s.expires_at > ?",
+        (token, _now())
+    ).fetchone()
+    con.close()
+    return row
+
+
+def delete_session(token):
+    con = get_db()
+    con.execute("DELETE FROM sessions WHERE token=?", (token,))
+    con.commit()
+    con.close()
+
+
+# ─────────────────────────────────────────────
+# Users
+# ─────────────────────────────────────────────
+def _apply_default_permissions(user_id, con):
+    """Copy the admin-configured defaults into a freshly-registered user's row."""
+    defaults = (
+        int(get_setting("default_can_comment", "0")),
+        int(get_setting("default_can_vote", "0")),
+        int(get_setting("default_can_submit_article", "0")),
+        int(get_setting("default_can_create_list", "0")),
+    )
+    con.execute(
+        "INSERT OR IGNORE INTO user_permissions(user_id,can_comment,can_vote,can_submit_article,can_create_list) "
+        "VALUES(?,?,?,?,?)",
+        (user_id,) + defaults
+    )
+
+
+def create_user(username, password, is_admin=0):
+    pw_hash, pw_salt = hash_password(password)
+    con = get_db()
+    try:
+        con.execute(
+            "INSERT INTO users(username,pw_hash,pw_salt,is_admin) VALUES(?,?,?,?)",
+            (username, pw_hash, pw_salt, is_admin)
+        )
+        user_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+        _apply_default_permissions(user_id, con)
+        con.commit()
+        return user_id
+    except sqlite3.IntegrityError:
+        return None
+    finally:
+        con.close()
+
+
+def get_user_by_name(username):
+    con = get_db()
+    row = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    con.close()
+    return row
+
+
+def get_user_by_id(user_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    con.close()
+    return row
+
+
+def update_profile(user_id, display_name, bio, lxmf_address):
+    con = get_db()
+    con.execute(
+        "UPDATE users SET display_name=?, bio=?, lxmf_address=? WHERE id=?",
+        (escape_micron(display_name), escape_micron(bio), lxmf_address, user_id)
+    )
+    con.commit()
+    con.close()
+
+
+# ─────────────────────────────────────────────
+# Identity Auth
+# ─────────────────────────────────────────────
+def get_remote_identity():
+    """Return the connecting client's identity hash, or '' if not identified."""
+    return os.environ.get("remote_identity", "").strip().lower()
+
+
+def is_valid_identity(identity_hash):
+    """Check that the identity hash is a valid 32-char hex string."""
+    if not identity_hash or len(identity_hash) != 32:
+        return False
+    return all(c in "0123456789abcdef" for c in identity_hash.lower())
+
+
+def get_user_by_identity(identity_hash):
+    """Return user row for the given identity hash, or None."""
+    if not is_valid_identity(identity_hash):
+        return None
+    con = get_db()
+    row = con.execute(
+        "SELECT * FROM users WHERE identity_hash=?", (identity_hash.lower(),)
+    ).fetchone()
+    con.close()
+    return row
+
+
+def register_user_identity(username, identity_hash):
+    """Register a new user with username + identity hash only (no password).
+    Returns (user_id, None) on success, else (None, error message)."""
+    username      = username.strip()[:32] if username else ""
+    identity_hash = identity_hash.strip().lower() if identity_hash else ""
+
+    if not username:
+        return None, "Username must not be empty."
+    if len(username) < 3:
+        return None, "Username must be at least 3 characters."
+    if not is_valid_identity(identity_hash):
+        return None, "No valid identity detected. Enable 'Identify to Nodes' in NomadNet settings."
+
+    con = get_db()
+    if con.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone():
+        con.close()
+        return None, "Username already taken."
+    if con.execute("SELECT id FROM users WHERE identity_hash=?", (identity_hash,)).fetchone():
+        con.close()
+        return None, "This identity is already linked to an account."
+
+    # Empty pw_hash/pw_salt mark an identity-only account (see check_password).
+    con.execute(
+        "INSERT INTO users(username,pw_hash,pw_salt,identity_hash) VALUES(?,?,?,?)",
+        (username, "", "", identity_hash)
+    )
+    user_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+    _apply_default_permissions(user_id, con)
+    con.commit()
+    con.close()
+    return user_id, None
+
+
+def login_by_identity(identity_hash):
+    """Try to log in via identity hash. Returns (user, token) or (None, None)."""
+    user = get_user_by_identity(identity_hash)
+    if not user:
+        return None, None
+    token = create_session(user["id"])
+    return user, token
+
+
+# ─────────────────────────────────────────────
+# User-level permissions (comment/vote/submit/list — not editorial)
+# ─────────────────────────────────────────────
+def get_user_permissions(user_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM user_permissions WHERE user_id=?", (user_id,)).fetchone()
+    con.close()
+    return row
+
+
+def set_user_permissions(user_id, can_comment, can_vote, can_submit_article, can_create_list):
+    con = get_db()
+    con.execute("""
+        INSERT INTO user_permissions(user_id,can_comment,can_vote,can_submit_article,can_create_list)
+        VALUES(?,?,?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            can_comment=excluded.can_comment, can_vote=excluded.can_vote,
+            can_submit_article=excluded.can_submit_article, can_create_list=excluded.can_create_list
+    """, (user_id, can_comment, can_vote, can_submit_article, can_create_list))
+    con.commit()
+    con.close()
+
+
+def can_comment(user):
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    p = get_user_permissions(user["id"])
+    return bool(p and p["can_comment"])
+
+
+def can_vote(user):
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    p = get_user_permissions(user["id"])
+    return bool(p and p["can_vote"])
+
+
+def can_submit_article(user):
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    p = get_user_permissions(user["id"])
+    return bool(p and p["can_submit_article"])
+
+
+def can_create_list(user):
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    p = get_user_permissions(user["id"])
+    return bool(p and p["can_create_list"])
+
+
+# ─────────────────────────────────────────────
+# Category-scoped editorial permissions
+# ─────────────────────────────────────────────
+def get_cat_perm(user_id, category_id):
+    con = get_db()
+    row = con.execute(
+        "SELECT * FROM category_permissions WHERE user_id=? AND category_id=?",
+        (user_id, category_id)
+    ).fetchone()
+    con.close()
+    return row
+
+
+def set_cat_perm(user_id, category_id, can_write_, can_publish_, can_edit_own_,
+                  can_edit_others_, can_delete_, can_breaking_news_,
+                  can_approve_editors_, can_moderate_comments_):
+    con = get_db()
+    con.execute("""
+        INSERT INTO category_permissions
+            (user_id,category_id,can_write,can_publish,can_edit_own,can_edit_others,
+             can_delete,can_breaking_news,can_approve_editors,can_moderate_comments)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(user_id,category_id) DO UPDATE SET
+            can_write=excluded.can_write, can_publish=excluded.can_publish,
+            can_edit_own=excluded.can_edit_own, can_edit_others=excluded.can_edit_others,
+            can_delete=excluded.can_delete, can_breaking_news=excluded.can_breaking_news,
+            can_approve_editors=excluded.can_approve_editors,
+            can_moderate_comments=excluded.can_moderate_comments
+    """, (user_id, category_id, can_write_, can_publish_, can_edit_own_,
+          can_edit_others_, can_delete_, can_breaking_news_,
+          can_approve_editors_, can_moderate_comments_))
+    con.commit()
+    con.close()
+
+
+def _cat_flag(user, category_id, column):
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    cp = get_cat_perm(user["id"], category_id)
+    return bool(cp and cp[column])
+
+
+def can_write(user, category_id):
+    return _cat_flag(user, category_id, "can_write")
+
+
+def can_publish(user, category_id):
+    return _cat_flag(user, category_id, "can_publish")
+
+
+def can_edit_own(user, category_id):
+    return _cat_flag(user, category_id, "can_edit_own")
+
+
+def can_edit_others(user, category_id):
+    return _cat_flag(user, category_id, "can_edit_others")
+
+
+def can_delete_article(user, category_id):
+    return _cat_flag(user, category_id, "can_delete")
+
+
+def can_breaking_news(user, category_id):
+    return _cat_flag(user, category_id, "can_breaking_news")
+
+
+def can_approve_editors(user, category_id):
+    return _cat_flag(user, category_id, "can_approve_editors")
+
+
+def can_moderate_comments(user, category_id):
+    return _cat_flag(user, category_id, "can_moderate_comments")
+
+
+def is_editor_anywhere(user):
+    """True if the user holds at least one editorial right in any category."""
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    con = get_db()
+    row = con.execute("""
+        SELECT 1 FROM category_permissions WHERE user_id=? AND
+        (can_write OR can_publish OR can_edit_own OR can_edit_others OR
+         can_delete OR can_breaking_news OR can_approve_editors OR can_moderate_comments)
+        LIMIT 1
+    """, (user["id"],)).fetchone()
+    con.close()
+    return row is not None
+
+
+def get_editor_categories(user):
+    """Categories where the user holds at least one editorial right."""
+    if not user:
+        return []
+    con = get_db()
+    if user["is_admin"]:
+        rows = con.execute("SELECT * FROM categories ORDER BY sort_order,name").fetchall()
+    else:
+        rows = con.execute("""
+            SELECT c.* FROM categories c JOIN category_permissions cp ON cp.category_id=c.id
+            WHERE cp.user_id=? AND
+            (cp.can_write OR cp.can_publish OR cp.can_edit_own OR cp.can_edit_others OR
+             cp.can_delete OR cp.can_breaking_news OR cp.can_approve_editors OR cp.can_moderate_comments)
+            ORDER BY c.sort_order, c.name
+        """, (user["id"],)).fetchall()
+    con.close()
+    return rows
+
+
+# ─────────────────────────────────────────────
+# Groups & category visibility
+# ─────────────────────────────────────────────
+def get_groups():
+    con = get_db()
+    rows = con.execute("SELECT * FROM groups ORDER BY name").fetchall()
+    con.close()
+    return rows
+
+
+def get_group(group_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM groups WHERE id=?", (group_id,)).fetchone()
+    con.close()
+    return row
+
+
+def create_group(name, description=""):
+    con = get_db()
+    con.execute("INSERT INTO groups(name,description) VALUES(?,?)",
+                (escape_micron(name), escape_micron(description)))
+    con.commit()
+    con.close()
+
+
+def get_user_groups(user_id):
+    con = get_db()
+    rows = con.execute(
+        "SELECT g.* FROM groups g JOIN user_groups ug ON ug.group_id=g.id WHERE ug.user_id=?",
+        (user_id,)
+    ).fetchall()
+    con.close()
+    return rows
+
+
+def set_user_in_group(user_id, group_id, member):
+    con = get_db()
+    if member:
+        con.execute("INSERT OR IGNORE INTO user_groups(user_id,group_id) VALUES(?,?)",
+                    (user_id, group_id))
+    else:
+        con.execute("DELETE FROM user_groups WHERE user_id=? AND group_id=?", (user_id, group_id))
+    con.commit()
+    con.close()
+
+
+def get_category_groups(category_id):
+    con = get_db()
+    rows = con.execute(
+        "SELECT g.* FROM groups g JOIN category_groups cg ON cg.group_id=g.id WHERE cg.category_id=?",
+        (category_id,)
+    ).fetchall()
+    con.close()
+    return rows
+
+
+def set_category_in_group(category_id, group_id, allowed):
+    con = get_db()
+    if allowed:
+        con.execute("INSERT OR IGNORE INTO category_groups(category_id,group_id) VALUES(?,?)",
+                    (category_id, group_id))
+    else:
+        con.execute("DELETE FROM category_groups WHERE category_id=? AND group_id=?",
+                    (category_id, group_id))
+    con.commit()
+    con.close()
+
+
+def can_see_category(user, category):
+    """Category visibility check: 'public' categories are visible to everyone;
+    'restricted' categories require membership in one of the category's groups.
+    Admins always see everything."""
+    if category["visibility"] != "restricted":
+        return True
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    con = get_db()
+    row = con.execute("""
+        SELECT 1 FROM category_groups cg
+        JOIN user_groups ug ON ug.group_id=cg.group_id AND ug.user_id=?
+        WHERE cg.category_id=? LIMIT 1
+    """, (user["id"], category["id"])).fetchone()
+    con.close()
+    return row is not None
+
+
+# ─────────────────────────────────────────────
+# Categories
+# ─────────────────────────────────────────────
+def get_categories():
+    con = get_db()
+    rows = con.execute("SELECT * FROM categories ORDER BY sort_order, name").fetchall()
+    con.close()
+    return rows
+
+
+def get_visible_categories(user):
+    return [c for c in get_categories() if can_see_category(user, c)]
+
+
+def get_category(cat_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM categories WHERE id=?", (cat_id,)).fetchone()
+    con.close()
+    return row
+
+
+def get_category_by_slug(slug):
+    con = get_db()
+    row = con.execute("SELECT * FROM categories WHERE slug=?", (slug,)).fetchone()
+    con.close()
+    return row
+
+
+def create_category(slug, name, description, icon, color, visibility="public"):
+    con = get_db()
+    con.execute(
+        "INSERT INTO categories(slug,name,description,icon,color,visibility) VALUES(?,?,?,?,?,?)",
+        (slug, escape_micron(name), escape_micron(description), icon, color, visibility)
+    )
+    con.commit()
+    con.close()
+
+
+def update_category(cat_id, name, description, icon, color, visibility):
+    con = get_db()
+    con.execute(
+        "UPDATE categories SET name=?, description=?, icon=?, color=?, visibility=? WHERE id=?",
+        (escape_micron(name), escape_micron(description), icon, color, visibility, cat_id)
+    )
+    con.commit()
+    con.close()
+
+
+# ─────────────────────────────────────────────
+# Tags
+# ─────────────────────────────────────────────
+def get_or_create_tag(name):
+    name = name.strip().lower()[:30]
+    con = get_db()
+    row = con.execute("SELECT id FROM tags WHERE name=?", (name,)).fetchone()
+    if row:
+        tag_id = row["id"]
+    else:
+        con.execute("INSERT INTO tags(name) VALUES(?)", (name,))
+        tag_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+        con.commit()
+    con.close()
+    return tag_id
+
+
+def set_article_tags(article_id, tag_names):
+    con = get_db()
+    con.execute("DELETE FROM article_tags WHERE article_id=?", (article_id,))
+    con.commit()
+    con.close()
+    for raw in tag_names:
+        name = raw.strip()
+        if not name:
+            continue
+        tag_id = get_or_create_tag(name)
+        con = get_db()
+        con.execute("INSERT OR IGNORE INTO article_tags(article_id,tag_id) VALUES(?,?)",
+                    (article_id, tag_id))
+        con.commit()
+        con.close()
+
+
+def get_article_tags(article_id):
+    con = get_db()
+    rows = con.execute(
+        "SELECT t.* FROM tags t JOIN article_tags at ON at.tag_id=t.id WHERE at.article_id=? ORDER BY t.name",
+        (article_id,)
+    ).fetchall()
+    con.close()
+    return rows
+
+
+def get_all_tags():
+    con = get_db()
+    rows = con.execute("""
+        SELECT t.*, COUNT(at.article_id) as article_count
+        FROM tags t LEFT JOIN article_tags at ON at.tag_id=t.id
+        GROUP BY t.id ORDER BY t.name
+    """).fetchall()
+    con.close()
+    return rows
+
+
+# ─────────────────────────────────────────────
+# Articles
+# ─────────────────────────────────────────────
+def create_article(category_id, title, teaser, body, sources, author_mode, author_name,
+                    submitted_by, publish_at, tags, auto_publish):
+    """auto_publish: True if the submitter has can_publish for this category
+    (article goes straight to published/scheduled instead of pending)."""
+    con = get_db()
+    now = _now()
+    if auto_publish:
+        status = "scheduled" if (publish_at and publish_at > now) else "published"
+        published_at = now if status == "published" else None
+    else:
+        status = "pending"
+        published_at = None
+
+    con.execute("""
+        INSERT INTO articles
+            (category_id,title,teaser,body,sources,author_mode,author_name,
+             submitted_by,status,publish_at,published_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    """, (
+        category_id, escape_micron(title)[:150], escape_micron(teaser)[:300],
+        escape_micron(body), escape_micron(sources), author_mode,
+        escape_micron(author_name)[:60], submitted_by, status, publish_at, published_at
+    ))
+    article_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+    con.commit()
+    con.close()
+    set_article_tags(article_id, tags)
+    return article_id
+
+
+def update_article(article_id, title, teaser, body, sources, author_mode, author_name,
+                    tags, editor_id):
+    con = get_db()
+    con.execute("""
+        UPDATE articles SET title=?, teaser=?, body=?, sources=?, author_mode=?, author_name=?,
+        edited_at=?, edited_by=? WHERE id=?
+    """, (
+        escape_micron(title)[:150], escape_micron(teaser)[:300], escape_micron(body),
+        escape_micron(sources), author_mode, escape_micron(author_name)[:60],
+        _now(), editor_id, article_id
+    ))
+    con.commit()
+    con.close()
+    set_article_tags(article_id, tags)
+
+
+def get_article(article_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+    con.close()
+    return row
+
+
+def get_articles(category_id=None, status="published", limit=100):
+    con = get_db()
+    q = "SELECT * FROM articles WHERE status=?"
+    params = [status]
+    if category_id:
+        q += " AND category_id=?"
+        params.append(category_id)
+    if status == "published":
+        q += " AND (publish_at IS NULL OR publish_at <= ?)"
+        params.append(_now())
+    q += " ORDER BY published_at DESC LIMIT ?"
+    params.append(limit)
+    rows = con.execute(q, params).fetchall()
+    con.close()
+    return rows
+
+
+def get_pending_articles(category_id=None):
+    return get_articles(category_id=category_id, status="pending", limit=200)
+
+
+def get_rejected_articles(category_id=None):
+    return get_articles(category_id=category_id, status="rejected", limit=200)
+
+
+def get_withdrawn_articles(category_id=None):
+    return get_articles(category_id=category_id, status="withdrawn", limit=200)
+
+
+def get_articles_by_tag(tag_id, limit=100):
+    con = get_db()
+    rows = con.execute("""
+        SELECT a.* FROM articles a JOIN article_tags at ON at.article_id=a.id
+        WHERE at.tag_id=? AND a.status='published' AND (a.publish_at IS NULL OR a.publish_at <= ?)
+        ORDER BY a.published_at DESC LIMIT ?
+    """, (tag_id, _now(), limit)).fetchall()
+    con.close()
+    return rows
+
+
+def publish_article(article_id, reviewer_id):
+    con = get_db()
+    art = con.execute("SELECT publish_at FROM articles WHERE id=?", (article_id,)).fetchone()
+    now = _now()
+    if art and art["publish_at"] and art["publish_at"] > now:
+        status = "scheduled"
+        published_at = None
+    else:
+        status = "published"
+        published_at = now
+    con.execute(
+        "UPDATE articles SET status=?, published_at=?, reviewed_by=?, reviewed_at=? WHERE id=?",
+        (status, published_at, reviewer_id, now, article_id)
+    )
+    con.commit()
+    con.close()
+
+
+def reject_article(article_id, reviewer_id, reason):
+    con = get_db()
+    con.execute(
+        "UPDATE articles SET status='rejected', rejection_reason=?, reviewed_by=?, reviewed_at=? WHERE id=?",
+        (escape_micron(reason), reviewer_id, _now(), article_id)
+    )
+    con.commit()
+    con.close()
+
+
+def withdraw_article(article_id, user_id, reason):
+    con = get_db()
+    con.execute(
+        "UPDATE articles SET status='withdrawn', withdrawn_reason=?, withdrawn_by=?, withdrawn_at=? WHERE id=?",
+        (escape_micron(reason), user_id, _now(), article_id)
+    )
+    con.commit()
+    con.close()
+
+
+def record_view(article_id, viewer_key):
+    """Deduplicated per (article, viewer, day). Returns True if this counted as a new view."""
+    today = _today()
+    con = get_db()
+    try:
+        con.execute("INSERT INTO article_views(article_id,viewer_key,viewed_date) VALUES(?,?,?)",
+                    (article_id, viewer_key, today))
+        con.execute("UPDATE articles SET views = views + 1 WHERE id=?", (article_id,))
+        con.commit()
+        counted = True
+    except sqlite3.IntegrityError:
+        counted = False
+    con.close()
+    return counted
+
+
+def set_breaking_news(article_id, user_id):
+    """Mark an article as breaking news. If MAX_BREAKING_NEWS are already active,
+    the oldest active one is retired first so editors are never blocked."""
+    con = get_db()
+    now_dt = _dt_now()
+    cutoff = (now_dt - timedelta(hours=BREAKING_NEWS_TTL_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
+    active = con.execute("""
+        SELECT id FROM articles WHERE is_breaking=1 AND breaking_set_at > ?
+        ORDER BY breaking_set_at ASC
+    """, (cutoff,)).fetchall()
+    if len(active) >= MAX_BREAKING_NEWS:
+        con.execute("UPDATE articles SET is_breaking=0 WHERE id=?", (active[0]["id"],))
+    con.execute("UPDATE articles SET is_breaking=1, breaking_set_at=? WHERE id=?",
+                (_now(), article_id))
+    con.commit()
+    con.close()
+
+
+def unset_breaking_news(article_id):
+    con = get_db()
+    con.execute("UPDATE articles SET is_breaking=0 WHERE id=?", (article_id,))
+    con.commit()
+    con.close()
+
+
+def get_active_breaking_news():
+    cutoff = (_dt_now() - timedelta(hours=BREAKING_NEWS_TTL_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
+    con = get_db()
+    rows = con.execute("""
+        SELECT * FROM articles WHERE is_breaking=1 AND breaking_set_at > ?
+        AND status='published' ORDER BY breaking_set_at DESC LIMIT ?
+    """, (cutoff, MAX_BREAKING_NEWS)).fetchall()
+    con.close()
+    return rows
+
+
+def set_pinned(article_id, pinned_until):
+    con = get_db()
+    con.execute("UPDATE articles SET pinned_until=? WHERE id=?", (pinned_until, article_id))
+    con.commit()
+    con.close()
+
+
+def get_pinned_articles():
+    con = get_db()
+    rows = con.execute("""
+        SELECT * FROM articles WHERE pinned_until IS NOT NULL AND pinned_until > ?
+        AND status='published' ORDER BY pinned_until DESC
+    """, (_now(),)).fetchall()
+    con.close()
+    return rows
+
+
+# ─────────────────────────────────────────────
+# Editor applications
+# ─────────────────────────────────────────────
+def create_application(user_id, category_id, message):
+    con = get_db()
+    con.execute(
+        "INSERT INTO editor_applications(user_id,category_id,message) VALUES(?,?,?)",
+        (user_id, category_id, escape_micron(message)[:300])
+    )
+    con.commit()
+    con.close()
+
+
+def has_pending_application(user_id, category_id):
+    con = get_db()
+    row = con.execute(
+        "SELECT 1 FROM editor_applications WHERE user_id=? AND category_id=? AND status='pending'",
+        (user_id, category_id)
+    ).fetchone()
+    con.close()
+    return row is not None
+
+
+def get_applications(category_id=None, status="pending"):
+    con = get_db()
+    q = "SELECT * FROM editor_applications WHERE status=?"
+    params = [status]
+    if category_id:
+        q += " AND category_id=?"
+        params.append(category_id)
+    q += " ORDER BY created_at"
+    rows = con.execute(q, params).fetchall()
+    con.close()
+    return rows
+
+
+def get_application(app_id):
+    con = get_db()
+    row = con.execute("SELECT * FROM editor_applications WHERE id=?", (app_id,)).fetchone()
+    con.close()
+    return row
+
+
+def approve_application(app_id, reviewer_id):
+    """Approving grants can_write for that category and closes the application."""
+    con = get_db()
+    row = con.execute(
+        "SELECT user_id, category_id FROM editor_applications WHERE id=? AND status='pending'",
+        (app_id,)
+    ).fetchone()
+    if not row:
+        con.close()
+        return False
+    con.execute(
+        "UPDATE editor_applications SET status='approved', reviewed_by=?, reviewed_at=? WHERE id=?",
+        (reviewer_id, _now(), app_id)
+    )
+    con.commit()
+    con.close()
+    cp = get_cat_perm(row["user_id"], row["category_id"])
+    set_cat_perm(
+        row["user_id"], row["category_id"], 1,
+        cp["can_publish"] if cp else 0, cp["can_edit_own"] if cp else 1,
+        cp["can_edit_others"] if cp else 0, cp["can_delete"] if cp else 0,
+        cp["can_breaking_news"] if cp else 0, cp["can_approve_editors"] if cp else 0,
+        cp["can_moderate_comments"] if cp else 0
+    )
+    return True
+
+
+def reject_application(app_id, reviewer_id):
+    con = get_db()
+    cur = con.execute(
+        "UPDATE editor_applications SET status='rejected', reviewed_by=?, reviewed_at=? "
+        "WHERE id=? AND status='pending'",
+        (reviewer_id, _now(), app_id)
+    )
+    con.commit()
+    changed = cur.rowcount > 0
+    con.close()
+    return changed
+
+
+# ─────────────────────────────────────────────
+# Settings
+# ─────────────────────────────────────────────
+def get_setting(key, default=""):
+    con = get_db()
+    row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    con.close()
+    return row["value"] if row else default
+
+
+def set_setting(key, value):
+    con = get_db()
+    con.execute("INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)", (key, value))
+    con.commit()
+    con.close()
+
+
+# ─────────────────────────────────────────────
+# Misc helpers
+# ─────────────────────────────────────────────
+def escape_micron(text):
+    """Neutralize Micron's control character so user-submitted text can't
+    inject formatting, colors, or fake links into the rendered page."""
+    if text is None:
+        return ""
+    return text.replace("`", "'")
+
+
+def nav_bar(user, token="", back_url=None):
+    lines = []
+    lines.append("-")
+    parts = []
+    parts.append(f"`[News`{page_path}/index.mu`session={token}]")
+    parts.append(f"`[Categories`{page_path}/categories.mu`session={token}]")
+    parts.append(f"`[Tags`{page_path}/tags.mu`session={token}]")
+    parts.append(f"`[Search`{page_path}/search.mu`session={token}]")
+    if user:
+        if is_editor_anywhere(user):
+            parts.append(f"`[Write`{page_path}/write_article.mu`session={token}]")
+        if can_submit_article(user):
+            parts.append(f"`[Submit Article`{page_path}/submit_article.mu`session={token}]")
+        if is_editor_anywhere(user):
+            parts.append(f"`[Review Queue`{page_path}/review_queue.mu`session={token}]")
+        parts.append(f"`[My Lists`{page_path}/my_lists.mu`session={token}]")
+    if user and user["is_admin"]:
+        parts.append(f"`F1a6`[Admin`{page_path}/admin/admin.mu`session={token}]`f")
+    if user:
+        parts.append(f"`[Logout`{page_path}/logout.mu`session={token}]")
+    else:
+        parts.append(f"`[Login`{page_path}/login.mu]")
+        parts.append(f"`[Register`{page_path}/register.mu]")
+    if back_url:
+        parts.append(f"`[<- Back`{back_url}]")
+    parts.append(f"`Fca4`[← Node Home`{node_homepage}]`f")
+    lines.append("  ".join(parts))
+    lines.append("-")
+    return "\n".join(lines)
+
+
+def fmt_time(ts):
+    if not ts:
+        return ""
+    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"):
+        try:
+            dt = datetime.strptime(ts[:16], fmt)
+            return dt.strftime("%d-%m-%Y %H:%M")
+        except ValueError:
+            continue
+    return ts[:16]
+
+
+def parse_dt_field(s):
+    """Parse a user-entered 'YYYY-MM-DD HH:MM' string into ISO format, or None
+    if blank/invalid (invalid input is silently treated as 'no schedule')."""
+    s = (s or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            continue
+    return None
+
+
+def fmt_date(ts):
+    if not ts:
+        return ""
+    try:
+        return datetime.strptime(ts[:10], "%Y-%m-%d").strftime("%d-%m-%Y")
+    except Exception:
+        return ts[:10]
+
+
+def author_display(article):
+    """Byline text for an article: custom name, or the submitter's username/editor_title."""
+    if article["author_mode"] == "other" and article["author_name"]:
+        return article["author_name"]
+    u = get_user_by_id(article["submitted_by"])
+    if not u:
+        return "Unknown"
+    return u["editor_title"] if u["editor_title"] else u["username"]
+
+
+def profile_link(username, user_id, token=""):
+    return f"`[{username}`{page_path}/profile.mu`uid={user_id}|session={token}]"
+
+
+def category_badge(category):
+    return f"`F{category['color']}{category['icon']} {category['name']}`f"
+
+
+def lxmf_link(address):
+    """Returns a clickable LXMF address link."""
+    if address:
+        return f"`[{address}`lxmf://{address}]"
+    return ""
+
+
+def error(msg):
+    print(f"`Ff55{msg}`f")
+
+
+def success(msg):
+    print(f"`F1a6{msg}`f")
+
+
+def notice(msg):
+    print(f"`F4af{msg}`f")
+
+
+def require_login(token):
+    """Return user or print error message and exit."""
+    user = get_session_user(token)
+    if not user:
+        error("Not logged in.")
+        print(f"`[-> Login`{page_path}/login.mu]")
+        exit()
+    return user
+
+
+def require_admin(token):
+    user = require_login(token)
+    if not user["is_admin"]:
+        error("Access denied.")
+        exit()
+    return user
+
+
+def print_header(subtitle=None):
+    """Unified page header: site name + description."""
+    print(f"`!`F0af{site_name}`!`f")
+    print(f"`F777{site_description}`f")
+    if subtitle:
+        print(f"`F555{subtitle}`f")
+    print("")
+
+
+def print_footer():
+    """Footer with suite notice."""
+    print("-")
+    print("`F444Off-Grid Community Suite · NomadNet`f")
+
+
+# ─────────────────────────────────────────────
+# Internal Helpers
+# ─────────────────────────────────────────────
+def _now():
+    return datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _dt_now():
+    return datetime.utcnow()
+
+
+def _today():
+    return datetime.utcnow().strftime("%Y-%m-%d")
+
+
+# ─────────────────────────────────────────────
+# Init on import
+# ─────────────────────────────────────────────
+init_db()
+cleanup()

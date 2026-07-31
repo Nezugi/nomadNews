@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import main as m
+
+print("#!c=0")
+token = os.environ.get("var_session", "")
+user  = m.require_login(token)
+
+aid_s = os.environ.get("var_id", "")
+aid   = int(aid_s) if aid_s.isdigit() else 0
+art   = m.get_article(aid) if aid else None
+
+m.print_header()
+print(m.nav_bar(user, token))
+
+if not art:
+    print()
+    m.error("Article not found.")
+    m.print_footer()
+    sys.exit()
+
+is_owner        = art["submitted_by"] == user["id"]
+can_edit        = (is_owner and m.can_edit_own(user, art["category_id"])) or m.can_edit_others(user, art["category_id"])
+can_withdraw    = m.can_delete_article(user, art["category_id"])
+can_toggle_breaking = m.can_breaking_news(user, art["category_id"])
+can_toggle_pin  = m.can_publish(user, art["category_id"])
+
+if not (can_edit or can_withdraw or can_toggle_breaking or can_toggle_pin):
+    print()
+    m.error("You don't have any editorial rights on this article.")
+    m.print_footer()
+    sys.exit()
+
+action = os.environ.get("var_action", "")
+
+if action == "save" and can_edit:
+    title   = os.environ.get("field_title", "").strip()
+    teaser  = os.environ.get("field_teaser", "").strip()
+    body    = os.environ.get("field_body", "").strip()
+    sources = os.environ.get("field_sources", "").strip()
+    author_mode = os.environ.get("var_author", art["author_mode"])
+    author_name = os.environ.get("field_author_name", "").strip() if author_mode == "other" else ""
+    tags_raw = os.environ.get("field_tags", "").strip()
+    tags = [t for t in tags_raw.split(",")] if tags_raw else []
+
+    if not title or not body:
+        m.error("Title and body are required.")
+    else:
+        m.update_article(aid, title, teaser, body, sources, author_mode, author_name, tags, user["id"])
+        m.success("Article updated.")
+        print(f"`[View Article`{m.page_path}/article.mu`id={aid}|session={token}]")
+        m.print_footer()
+        sys.exit()
+
+if action == "withdraw" and m.can_delete_article(user, art["category_id"]):
+    reason = os.environ.get("field_reason", "").strip()
+    m.withdraw_article(aid, user["id"], reason)
+    m.success("Article withdrawn and moved to the withdrawn archive.")
+    m.print_footer()
+    sys.exit()
+
+if action == "toggle_breaking" and m.can_breaking_news(user, art["category_id"]):
+    if art["is_breaking"]:
+        m.unset_breaking_news(aid)
+        m.success("Removed from Breaking News.")
+    else:
+        m.set_breaking_news(aid, user["id"])
+        m.success("Marked as Breaking News.")
+    art = m.get_article(aid)
+
+if action == "pin" and m.can_publish(user, art["category_id"]):
+    from datetime import datetime, timedelta
+    days = os.environ.get("var_days", "1")
+    try:
+        days_i = int(days)
+    except ValueError:
+        days_i = 1
+    until = (datetime.utcnow() + timedelta(days=days_i)).strftime("%Y-%m-%dT%H:%M:%S")
+    m.set_pinned(aid, until)
+    m.success(f"Pinned for {days_i} day(s).")
+    art = m.get_article(aid)
+
+if action == "unpin" and m.can_publish(user, art["category_id"]):
+    m.set_pinned(aid, None)
+    m.success("Unpinned.")
+    art = m.get_article(aid)
+
+cat = m.get_category(art["category_id"])
+tags_current = ", ".join(t["name"] for t in m.get_article_tags(aid))
+
+print()
+print(f"Category: {m.category_badge(cat)}")
+print(f"Status: `!{art['status']}`!")
+print()
+
+if can_edit:
+    print("*Title:")
+    print(f"`B333`<50|title`{art['title']}>`b")
+    print()
+
+    print("Teaser:")
+    print(f"`B333`<50|teaser`{art['teaser']}>`b")
+    print()
+
+    print("*Body:")
+    print(f"`B333`<60|body`{art['body']}>`b")
+    print()
+
+    print("Sources:")
+    print(f"`B333`<60|sources`{art['sources']}>`b")
+    print()
+
+    print("Tags (comma-separated):")
+    print(f"`B333`<40|tags`{tags_current}>`b")
+    print()
+
+    print(f"`[Save`{m.page_path}/edit_article.mu`*|id={aid}|action=save|author={art['author_mode']}|session={token}]")
+    print()
+else:
+    print(f"`!{art['title']}`!")
+    print()
+
+if art["status"] == "published":
+    if m.can_delete_article(user, art["category_id"]):
+        print(">>Withdraw")
+        print("Reason:")
+        print("`B333`<40|reason`>`b")
+        print(f"`[Withdraw Article`{m.page_path}/edit_article.mu`*|id={aid}|action=withdraw|session={token}]")
+        print()
+
+    if m.can_breaking_news(user, art["category_id"]):
+        label = "Remove from Breaking News" if art["is_breaking"] else "Mark as Breaking News"
+        print(f"`[{label}`{m.page_path}/edit_article.mu`id={aid}|action=toggle_breaking|session={token}]")
+        print()
+
+    if m.can_publish(user, art["category_id"]):
+        if art["pinned_until"]:
+            print(f"`F1a6Pinned until {m.fmt_time(art['pinned_until'])}`f  "
+                  f"`[Unpin`{m.page_path}/edit_article.mu`id={aid}|action=unpin|session={token}]")
+        else:
+            print(f"`[Pin for 1 day`{m.page_path}/edit_article.mu`id={aid}|action=pin|days=1|session={token}]  "
+                  f"`[3 days`{m.page_path}/edit_article.mu`id={aid}|action=pin|days=3|session={token}]  "
+                  f"`[7 days`{m.page_path}/edit_article.mu`id={aid}|action=pin|days=7|session={token}]")
+        print()
+
+m.print_footer()
