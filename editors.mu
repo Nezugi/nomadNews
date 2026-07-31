@@ -11,6 +11,10 @@ m.print_header("Editors")
 print(m.nav_bar(user, token))
 print()
 
+if user:
+    print(f"`[Become an Editor`{m.page_path}/apply_editor.mu`session={token}]")
+    print()
+
 editors = m.get_all_editors()
 if not editors:
     print("`F777No editors yet.`f")
