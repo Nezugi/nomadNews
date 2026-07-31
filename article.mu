@@ -65,6 +65,10 @@ if art["author_mode"] == "self":
 else:
     byline = art["author_name"]
 print(f"`F777By `f{byline}`F777  ·  {m.fmt_time(art['published_at'] or art['created_at'])}  ·  {art['views']} views`f")
+if art["edited_at"]:
+    editor = m.get_user_by_id(art["edited_by"]) if art["edited_by"] else None
+    editor_name = (editor["editor_title"] or editor["username"]) if editor else "an editor"
+    print(f"`F555Last edited {m.fmt_time(art['edited_at'])} by {editor_name}`f")
 print()
 
 if art["teaser"]:

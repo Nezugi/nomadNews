@@ -27,6 +27,7 @@ print(f"`F777Pending Applications:`f {pending_apps}")
 
 print()
 print(">>Management")
+print(f"`[Site Settings`{m.page_path}/admin/site_settings.mu`session={token}]")
 print(f"`[Categories`{m.page_path}/admin/categories.mu`session={token}]")
 print(f"`[Groups`{m.page_path}/admin/groups.mu`session={token}]")
 print(f"`[Editor Permissions`{m.page_path}/admin/permissions.mu`session={token}]")

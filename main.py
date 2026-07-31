@@ -221,6 +221,9 @@ def init_db():
         )
         con.commit()
 
+    _migrate_column(c, "user_permissions", "can_edit_about", "INTEGER DEFAULT 0")
+    con.commit()
+
     con.close()
 
 
@@ -429,15 +432,16 @@ def get_user_permissions(user_id):
     return row
 
 
-def set_user_permissions(user_id, can_comment, can_vote, can_submit_article, can_create_list):
+def set_user_permissions(user_id, can_comment, can_vote, can_submit_article, can_create_list, can_edit_about=0):
     con = get_db()
     con.execute("""
-        INSERT INTO user_permissions(user_id,can_comment,can_vote,can_submit_article,can_create_list)
-        VALUES(?,?,?,?,?)
+        INSERT INTO user_permissions(user_id,can_comment,can_vote,can_submit_article,can_create_list,can_edit_about)
+        VALUES(?,?,?,?,?,?)
         ON CONFLICT(user_id) DO UPDATE SET
             can_comment=excluded.can_comment, can_vote=excluded.can_vote,
-            can_submit_article=excluded.can_submit_article, can_create_list=excluded.can_create_list
-    """, (user_id, can_comment, can_vote, can_submit_article, can_create_list))
+            can_submit_article=excluded.can_submit_article, can_create_list=excluded.can_create_list,
+            can_edit_about=excluded.can_edit_about
+    """, (user_id, can_comment, can_vote, can_submit_article, can_create_list, can_edit_about))
     con.commit()
     con.close()
 
@@ -476,6 +480,15 @@ def can_create_list(user):
         return True
     p = get_user_permissions(user["id"])
     return bool(p and p["can_create_list"])
+
+
+def can_edit_about(user):
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    p = get_user_permissions(user["id"])
+    return bool(p and p["can_edit_about"])
 
 
 # ─────────────────────────────────────────────
@@ -601,6 +614,21 @@ def get_editor_categories(user):
              cp.can_delete OR cp.can_breaking_news OR cp.can_approve_editors OR cp.can_moderate_comments)
             ORDER BY c.sort_order, c.name
         """, (user["id"],)).fetchall()
+    con.close()
+    return rows
+
+
+def get_all_editors():
+    """Every user who is an admin or holds at least one editorial right somewhere."""
+    con = get_db()
+    rows = con.execute("""
+        SELECT DISTINCT u.* FROM users u
+        LEFT JOIN category_permissions cp ON cp.user_id=u.id
+        WHERE u.is_admin=1 OR
+            (cp.can_write OR cp.can_publish OR cp.can_edit_own OR cp.can_edit_others OR
+             cp.can_delete OR cp.can_breaking_news OR cp.can_approve_editors OR cp.can_moderate_comments)
+        ORDER BY u.username
+    """).fetchall()
     con.close()
     return rows
 
@@ -1300,6 +1328,8 @@ def nav_bar(user, token="", back_url=None):
     parts.append(f"`[Categories`{page_path}/categories.mu`session={token}]")
     parts.append(f"`[Tags`{page_path}/tags.mu`session={token}]")
     parts.append(f"`[Search`{page_path}/search.mu`session={token}]")
+    parts.append(f"`[Editors`{page_path}/editors.mu`session={token}]")
+    parts.append(f"`[About`{page_path}/about.mu`session={token}]")
     if user:
         if is_editor_anywhere(user):
             parts.append(f"`[Write`{page_path}/write_article.mu`session={token}]")
@@ -1450,3 +1480,11 @@ def _today():
 # ─────────────────────────────────────────────
 init_db()
 cleanup()
+
+# Site name/description are admin-editable (admin/site_settings.mu) and stored
+# in the settings table; the constants above only supply the first-run default.
+# This re-read happens on every request since each .mu page is a fresh process
+# (same execution model as the rest of the suite), so a change takes effect
+# immediately with no caching/staleness concern.
+site_name        = get_setting("site_name", site_name)
+site_description = get_setting("site_description", site_description)
