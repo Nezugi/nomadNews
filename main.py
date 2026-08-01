@@ -890,9 +890,31 @@ def get_articles(category_id=None, status="published", limit=100):
     if status == "published":
         q += " AND (publish_at IS NULL OR publish_at <= ?)"
         params.append(_now())
-    q += " ORDER BY published_at DESC LIMIT ?"
+    # id DESC as a tiebreaker: published_at only has second resolution, so
+    # articles published within the same second would otherwise sort in an
+    # undefined order instead of true chronological (insertion) order.
+    q += " ORDER BY published_at DESC, id DESC LIMIT ?"
     params.append(limit)
     rows = con.execute(q, params).fetchall()
+    con.close()
+    return rows
+
+
+def get_top_viewed_this_week(category_ids, limit=3):
+    """Most-viewed published articles from the last 7 days, restricted to
+    the given category ids (so callers can pass a user's visible set)."""
+    if not category_ids:
+        return []
+    cutoff = (_dt_now() - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
+    placeholders = ",".join("?" * len(category_ids))
+    con = get_db()
+    rows = con.execute(f"""
+        SELECT * FROM articles WHERE status='published'
+        AND (publish_at IS NULL OR publish_at <= ?)
+        AND published_at >= ?
+        AND category_id IN ({placeholders})
+        ORDER BY views DESC LIMIT ?
+    """, [_now(), cutoff, *category_ids, limit]).fetchall()
     con.close()
     return rows
 

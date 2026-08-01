@@ -33,32 +33,40 @@ if pinned:
             print(f"`F777{art['teaser']}`f")
         print()
 
-# ─── Recent articles, grouped by day, most-viewed first within each day ──────
-print()
-print(">>Latest")
-all_articles = [a for a in m.get_articles(status="published", limit=300) if a["category_id"] in visible_ids]
 pinned_ids = {a["id"] for a in pinned}
 
-def day_of(a):
-    return (a["published_at"] or a["created_at"] or "")[:10]
-
-by_day = {}
-for a in all_articles:
-    by_day.setdefault(day_of(a), []).append(a)
-for day in sorted(by_day.keys(), reverse=True):
-    day_articles = sorted(by_day[day], key=lambda a: a["views"], reverse=True)
+# ─── Top 3 this week, by views ────────────────────────────────────────────────
+print()
+print(">>Top 3 This Week")
+top3 = m.get_top_viewed_this_week(list(visible_ids), limit=3)
+if not top3:
+    print("`F777No articles this week yet.`f")
+for art in top3:
+    cat = m.get_category(art["category_id"])
+    pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
+    print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}")
+    if art["teaser"]:
+        print(f"`F777{art['teaser']}`f")
+    print(f"`F777({art['views']} views)`f")
     print()
-    print(f"`F555{m.fmt_date(day + 'T00:00')}`f")
-    for art in day_articles:
-        cat = m.get_category(art["category_id"])
-        pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
-        print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}")
-        if art["teaser"]:
-            print(f"`F777{art['teaser']}`f")
-        print(f"`F777({art['views']} views)`f")
-        print()
 
-if not all_articles:
+# ─── Latest per category ──────────────────────────────────────────────────────
+print()
+print(">>By Category")
+any_category_articles = False
+for cat in m.get_visible_categories(user):
+    cat_articles = m.get_articles(category_id=cat["id"], status="published", limit=3)
+    if not cat_articles:
+        continue
+    any_category_articles = True
+    print()
+    print(m.category_badge(cat))
+    for art in cat_articles:
+        pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
+        print(f"`[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}  "
+              f"`F777({art['views']} views)`f")
+
+if not any_category_articles:
     print("`F777No articles yet.`f")
 
 m.print_footer()
