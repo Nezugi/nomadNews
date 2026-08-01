@@ -1321,36 +1321,44 @@ def escape_micron(text):
 
 
 def nav_bar(user, token="", back_url=None):
+    # Line 1: always visible, regardless of login state.
+    # Line 2: only rendered when logged in — everything that only becomes
+    # available after login lives here, so the always-available links don't
+    # shift around depending on whether you're signed in.
     lines = []
     lines.append("-")
-    parts = []
-    parts.append(f"`[News`{page_path}/index.mu`session={token}]")
-    parts.append(f"`[Categories`{page_path}/categories.mu`session={token}]")
-    parts.append(f"`[Tags`{page_path}/tags.mu`session={token}]")
-    parts.append(f"`[Search`{page_path}/search.mu`session={token}]")
-    parts.append(f"`[Editors`{page_path}/editors.mu`session={token}]")
-    parts.append(f"`[About`{page_path}/about.mu`session={token}]")
-    if user:
-        if is_editor_anywhere(user):
-            parts.append(f"`[Write`{page_path}/write_article.mu`session={token}]")
-        if can_submit_article(user):
-            parts.append(f"`[Submit Article`{page_path}/submit_article.mu`session={token}]")
-        if is_editor_anywhere(user):
-            parts.append(f"`[Review Queue`{page_path}/review_queue.mu`session={token}]")
-        if can_moderate_anywhere(user):
-            parts.append(f"`[Moderate Comments`{page_path}/moderate_comments.mu`session={token}]")
-        parts.append(f"`[My Lists`{page_path}/my_lists.mu`session={token}]")
-    if user and user["is_admin"]:
-        parts.append(f"`F1a6`[Admin`{page_path}/admin/admin.mu`session={token}]`f")
-    if user:
-        parts.append(f"`[Logout`{page_path}/logout.mu`session={token}]")
-    else:
-        parts.append(f"`[Login`{page_path}/login.mu]")
-        parts.append(f"`[Register`{page_path}/register.mu]")
+
+    line1 = []
+    line1.append(f"`[News`{page_path}/index.mu`session={token}]")
+    line1.append(f"`[Categories`{page_path}/categories.mu`session={token}]")
+    line1.append(f"`[Tags`{page_path}/tags.mu`session={token}]")
+    line1.append(f"`[Search`{page_path}/search.mu`session={token}]")
+    line1.append(f"`[Editors`{page_path}/editors.mu`session={token}]")
+    line1.append(f"`[About`{page_path}/about.mu`session={token}]")
+    if not user:
+        line1.append(f"`[Login`{page_path}/login.mu]")
+        line1.append(f"`[Register`{page_path}/register.mu]")
     if back_url:
-        parts.append(f"`[<- Back`{back_url}]")
-    parts.append(f"`Fca4`[← Node Home`{node_homepage}]`f")
-    lines.append("  ".join(parts))
+        line1.append(f"`[<- Back`{back_url}]")
+    line1.append(f"`Fca4`[← Node Home`{node_homepage}]`f")
+    lines.append("  ".join(line1))
+
+    if user:
+        line2 = []
+        if is_editor_anywhere(user):
+            line2.append(f"`[Write`{page_path}/write_article.mu`session={token}]")
+        if can_submit_article(user):
+            line2.append(f"`[Submit Article`{page_path}/submit_article.mu`session={token}]")
+        if is_editor_anywhere(user):
+            line2.append(f"`[Review Queue`{page_path}/review_queue.mu`session={token}]")
+        if can_moderate_anywhere(user):
+            line2.append(f"`[Moderate Comments`{page_path}/moderate_comments.mu`session={token}]")
+        line2.append(f"`[My Lists`{page_path}/my_lists.mu`session={token}]")
+        if user["is_admin"]:
+            line2.append(f"`F1a6`[Admin`{page_path}/admin/admin.mu`session={token}]`f")
+        line2.append(f"`[Logout`{page_path}/logout.mu`session={token}]")
+        lines.append("  ".join(line2))
+
     lines.append("-")
     return "\n".join(lines)
 
