@@ -172,11 +172,19 @@ def render_comment(cid, depth):
             print(f"{indent}{line}")
         if user and m.can_vote(user):
             my_vote = m.get_user_vote(cid, user["id"])
-            up = "`F1a6▲`f" if my_vote == 1 else "▲"
-            down = "`Ff55▼`f" if my_vote == -1 else "▼"
-            print(f"{indent}`[{up}`{m.page_path}/article.mu`id={aid}|action=vote|cid={cid}|value=1|session={token}]  "
-                  f"{score}  "
-                  f"`[{down}`{m.page_path}/article.mu`id={aid}|action=vote|cid={cid}|value=-1|session={token}]", end="")
+            # Color wraps the whole link from *outside* its `[label`url]
+            # brackets, never inside the label itself — a color escape nested
+            # inside a link label isn't reliably interpreted by every real
+            # client (some show the raw color code as literal text instead
+            # of applying it), the same class of bug already hit with
+            # checkboxes elsewhere in this suite.
+            up_link = f"`[▲`{m.page_path}/article.mu`id={aid}|action=vote|cid={cid}|value=1|session={token}]"
+            down_link = f"`[▼`{m.page_path}/article.mu`id={aid}|action=vote|cid={cid}|value=-1|session={token}]"
+            if my_vote == 1:
+                up_link = f"`F1a6{up_link}`f"
+            if my_vote == -1:
+                down_link = f"`Ff55{down_link}`f"
+            print(f"{indent}{up_link}  {score}  {down_link}", end="")
         else:
             print(f"{indent}score: {score}", end="")
         if user and m.can_comment(user):
