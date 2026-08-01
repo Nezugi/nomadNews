@@ -980,6 +980,31 @@ def withdraw_article(article_id, user_id, reason):
     con.close()
 
 
+def restore_rejected_article(article_id):
+    """Puts a rejected submission back into the review queue — restoring it
+    doesn't auto-publish it, since it was rejected and still needs a
+    reviewer's decision."""
+    con = get_db()
+    con.execute("""
+        UPDATE articles SET status='pending', rejection_reason='', reviewed_by=NULL, reviewed_at=NULL
+        WHERE id=? AND status='rejected'
+    """, (article_id,))
+    con.commit()
+    con.close()
+
+
+def restore_withdrawn_article(article_id):
+    """Puts a withdrawn article straight back to published — it was already
+    reviewed and public before, withdrawal only took it back down."""
+    con = get_db()
+    con.execute("""
+        UPDATE articles SET status='published', withdrawn_reason='', withdrawn_by=NULL, withdrawn_at=NULL
+        WHERE id=? AND status='withdrawn'
+    """, (article_id,))
+    con.commit()
+    con.close()
+
+
 def record_view(article_id, viewer_key):
     """Deduplicated per (article, viewer, day). Returns True if this counted as a new view."""
     today = _today()
