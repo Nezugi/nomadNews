@@ -28,7 +28,7 @@ if pinned:
     print(">>Pinned")
     for art in pinned:
         cat = m.get_category(art["category_id"])
-        print(f"`F4af📌`f {m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
+        print(f"`F4af📌`f {m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{m.new_badge(art['published_at'])}")
         if art["teaser"]:
             print(f"`F777{art['teaser']}`f")
         print()
@@ -52,7 +52,7 @@ for day in sorted(by_day.keys(), reverse=True):
     for art in day_articles:
         cat = m.get_category(art["category_id"])
         pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
-        print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}")
+        print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}")
         if art["teaser"]:
             print(f"`F777{art['teaser']}`f")
         print(f"`F777({art['views']} views)`f")

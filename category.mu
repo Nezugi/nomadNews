@@ -39,7 +39,7 @@ if not articles:
 for art in articles:
     pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
     breaking_tag = " `Ff55[BREAKING]`f" if art["is_breaking"] else ""
-    print(f"`[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{breaking_tag}")
+    print(f"`[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{breaking_tag}{m.new_badge(art['published_at'])}")
     print(f"`F777by {m.author_display(art)}  ·  {m.fmt_time(art['published_at'])}  ·  {art['views']} views`f")
     print()
 

@@ -1389,6 +1389,25 @@ def parse_dt_field(s):
     return None
 
 
+NEW_ARTICLE_HOURS = 6
+
+
+def is_recent(timestamp, hours=NEW_ARTICLE_HOURS):
+    """True if the ISO timestamp is within the last `hours` — used for the
+    'NEU' marker on freshly published articles."""
+    if not timestamp:
+        return False
+    try:
+        ts = datetime.strptime(timestamp[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return False
+    return (_dt_now() - ts) < timedelta(hours=hours)
+
+
+def new_badge(timestamp):
+    return " `Ffd4[NEU]`f" if is_recent(timestamp) else ""
+
+
 def fmt_date(ts):
     if not ts:
         return ""
@@ -1454,11 +1473,13 @@ def require_admin(token):
 
 
 def print_header(subtitle=None):
-    """Unified page header: site name + description."""
+    """Unified page header: site name + description, centered."""
+    print("`c")
     print(f"`!`F0af{site_name}`!`f")
     print(f"`F777{site_description}`f")
     if subtitle:
         print(f"`F555{subtitle}`f")
+    print("`a")
     print("")
 
 
