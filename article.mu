@@ -39,6 +39,16 @@ if art["status"] != "published" and not (preview and (is_reviewer or is_owner)):
     sys.exit()
 
 if art["status"] == "published":
+    # Sitewide load guard: applies to every viewer regardless of who they
+    # are, since per-viewer limits alone can't stop many cheaply-generated
+    # identities from collectively overwhelming the server.
+    if not m.sitewide_view_rate_ok():
+        print()
+        m.error("This site is experiencing high load right now. Please try again in a moment.")
+        m.print_footer()
+        sys.exit()
+    m.record_sitewide_view()
+
     remote_id = m.get_remote_identity()
     if m.is_valid_identity(remote_id):
         viewer_key = remote_id
@@ -46,7 +56,10 @@ if art["status"] == "published":
         viewer_key = f"u{user['id']}"
     else:
         viewer_key = "anon"
-    m.record_view(aid, viewer_key)
+
+    if m.view_rate_ok(viewer_key):
+        m.record_view_action(viewer_key)
+        m.record_view(aid, viewer_key)
     art = m.get_article(aid)
 
 print()
@@ -129,6 +142,8 @@ rate_limited = ""
 if action == "vote" and user and m.can_vote(user):
     if not m.vote_rate_ok(user["id"]):
         rate_limited = "You're voting too fast. Please slow down."
+    elif m.votes_at_capacity():
+        rate_limited = "Voting is temporarily disabled — the site has reached its configured vote limit."
     else:
         cid = m.safe_int(os.environ.get("var_cid", "0"))
         value = m.safe_int(os.environ.get("var_value", "0"))
@@ -145,6 +160,8 @@ if action == "delete_comment" and user:
 if action == "comment" and user and m.can_comment(user):
     if not m.comment_rate_ok(user["id"]):
         rate_limited = "You're commenting too fast. Please wait a bit before posting again."
+    elif m.comments_at_capacity():
+        rate_limited = "Commenting is temporarily disabled — the site has reached its configured comment limit."
     else:
         body = os.environ.get("field_body", "").strip()
         parent_raw = os.environ.get("var_reply", "")

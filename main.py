@@ -322,18 +322,46 @@ def clear_login_failures(username):
 
 
 # ─────────────────────────────────────────────
-# Generic action rate-limiting (comments/articles/votes/registration)
+# Generic action rate-limiting & sitewide caps (admin/limits.mu)
 # ─────────────────────────────────────────────
 # Reticulum gives no IP address to key off, and identities are free to
-# generate, so these limits are a speed bump against scripted flooding by
-# an already-authorized account (or, for registration, a blunt sitewide
-# cap plus a per-identity one when an identity is present) — not a hard
-# guarantee against a determined attacker running many throwaway accounts.
-COMMENT_RATE_LIMIT           = (5, 60)     # 5 comments per 60s per user
-ARTICLE_RATE_LIMIT           = (3, 300)    # 3 articles per 5 min per user
-VOTE_RATE_LIMIT              = (20, 60)    # 20 votes per 60s per user
-REGISTER_GLOBAL_RATE_LIMIT   = (10, 60)    # 10 registrations per 60s, sitewide
-REGISTER_IDENTITY_RATE_LIMIT = (2, 3600)   # 2 registrations per identity per hour
+# generate, so per-user limits are a speed bump against scripted flooding
+# by an already-authorized account, not a hard guarantee against a
+# determined attacker running many throwaway accounts — the sitewide caps
+# (total rows, total users, requests/minute) are the actual backstop
+# against that, since they don't depend on telling users apart at all.
+# Every limit below has a hardcoded fallback but is meant to be tuned from
+# admin/limits.mu — the defaults are sized for comfortable, sustained
+# headroom on a Raspberry Pi 4 (4-core Cortex-A72 @ 1.5GHz): each request
+# is a fresh Python process (interpreter startup + SQLite), so the
+# meaningful ceiling is requests/minute, not raw CPU throughput.
+LIMIT_DEFAULTS = {
+    "rl_comment_count":            5,      # comments per window, per user
+    "rl_comment_window":           60,
+    "rl_vote_count":               20,     # votes per window, per user
+    "rl_vote_window":              60,
+    "rl_article_count":            3,      # articles per window, per user
+    "rl_article_window":           300,
+    "rl_register_global_count":    10,     # registrations per window, sitewide
+    "rl_register_global_window":   60,
+    "rl_register_identity_count":  2,      # registrations per window, per identity
+    "rl_register_identity_window": 3600,
+    "rl_view_count":                30,    # article views *counted* per window, per viewer
+    "rl_view_window":               60,
+    "rl_sitewide_views_per_min":    120,   # article view *requests* per minute, sitewide — the actual load guard
+    "max_total_comments":          50000,  # sitewide hard cap, new comments blocked once reached
+    "max_total_votes":             200000,
+    "max_total_users":             5000,   # sitewide hard cap, new registrations blocked once reached
+}
+
+
+def get_limit(key):
+    """Admin-tunable value from settings, falling back to LIMIT_DEFAULTS."""
+    raw = get_setting(key, "")
+    try:
+        return int(raw)
+    except (ValueError, TypeError):
+        return LIMIT_DEFAULTS[key]
 
 
 def _rate_limit_ok(key, action, limit, window_seconds):
@@ -354,16 +382,27 @@ def _record_action(key, action):
     con.close()
 
 
+def _table_count(table):
+    con = get_db()
+    count = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    con.close()
+    return count
+
+
 def comment_rate_ok(user_id):
-    return _rate_limit_ok(f"user:{user_id}", "comment", *COMMENT_RATE_LIMIT)
+    return _rate_limit_ok(f"user:{user_id}", "comment", get_limit("rl_comment_count"), get_limit("rl_comment_window"))
 
 
 def record_comment_action(user_id):
     _record_action(f"user:{user_id}", "comment")
 
 
+def comments_at_capacity():
+    return _table_count("comments") >= get_limit("max_total_comments")
+
+
 def article_rate_ok(user_id):
-    return _rate_limit_ok(f"user:{user_id}", "article", *ARTICLE_RATE_LIMIT)
+    return _rate_limit_ok(f"user:{user_id}", "article", get_limit("rl_article_count"), get_limit("rl_article_window"))
 
 
 def record_article_action(user_id):
@@ -371,17 +410,24 @@ def record_article_action(user_id):
 
 
 def vote_rate_ok(user_id):
-    return _rate_limit_ok(f"user:{user_id}", "vote", *VOTE_RATE_LIMIT)
+    return _rate_limit_ok(f"user:{user_id}", "vote", get_limit("rl_vote_count"), get_limit("rl_vote_window"))
 
 
 def record_vote_action(user_id):
     _record_action(f"user:{user_id}", "vote")
 
 
+def votes_at_capacity():
+    return _table_count("comment_votes") >= get_limit("max_total_votes")
+
+
 def register_rate_ok(identity_hash=""):
-    if not _rate_limit_ok("global", "register", *REGISTER_GLOBAL_RATE_LIMIT):
+    if not _rate_limit_ok("global", "register", get_limit("rl_register_global_count"), get_limit("rl_register_global_window")):
         return False
-    if identity_hash and not _rate_limit_ok(f"identity:{identity_hash}", "register", *REGISTER_IDENTITY_RATE_LIMIT):
+    if identity_hash and not _rate_limit_ok(
+        f"identity:{identity_hash}", "register",
+        get_limit("rl_register_identity_count"), get_limit("rl_register_identity_window")
+    ):
         return False
     return True
 
@@ -390,6 +436,38 @@ def record_register_action(identity_hash=""):
     _record_action("global", "register")
     if identity_hash:
         _record_action(f"identity:{identity_hash}", "register")
+
+
+def users_at_capacity():
+    return _table_count("users") >= get_limit("max_total_users")
+
+
+def view_rate_ok(viewer_key):
+    """Per-viewer limit on *counted* views — unidentified anonymous
+    visitors all share the 'anon' bucket (no reliable per-viewer key for
+    them), so they're exempted here and covered by sitewide_view_rate_ok()
+    instead; otherwise one anonymous visitor's browsing could lock every
+    other anonymous visitor out of having their views counted."""
+    if viewer_key == "anon":
+        return True
+    return _rate_limit_ok(f"viewer:{viewer_key}", "view", get_limit("rl_view_count"), get_limit("rl_view_window"))
+
+
+def record_view_action(viewer_key):
+    if viewer_key != "anon":
+        _record_action(f"viewer:{viewer_key}", "view")
+
+
+def sitewide_view_rate_ok():
+    """The real load guard: caps total article-view *requests* per minute
+    regardless of who's asking, since per-viewer limits alone can't stop
+    many different (cheaply-generated) identities from collectively
+    overwhelming the server."""
+    return _rate_limit_ok("global", "view", get_limit("rl_sitewide_views_per_min"), 60)
+
+
+def record_sitewide_view():
+    _record_action("global", "view")
 
 
 # ─────────────────────────────────────────────

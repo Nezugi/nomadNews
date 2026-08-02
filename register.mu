@@ -29,6 +29,8 @@ if action == "reg_identity":
         m.error("No valid identity detected. Enable 'Identify to Nodes' in your NomadNet settings.")
     elif not m.register_rate_ok(remote_id):
         m.error("Too many registrations right now. Please try again in a bit.")
+    elif m.users_at_capacity():
+        m.error("Registration is temporarily closed — the site has reached its configured user limit.")
     else:
         uid, err = m.register_user_identity(username_id, remote_id)
         if err:
@@ -54,6 +56,8 @@ if action == "reg_password":
             raise ValueError("Passwords do not match.")
         if not m.register_rate_ok(remote_id if has_id else ""):
             raise ValueError("Too many registrations right now. Please try again in a bit.")
+        if m.users_at_capacity():
+            raise ValueError("Registration is temporarily closed — the site has reached its configured user limit.")
         if m.get_user_by_name(username):
             raise ValueError("Username already taken.")
         uid = m.create_user(username, pass_in)
