@@ -74,12 +74,15 @@ if action == "submit":
         error = "Body text is required."
     elif author_mode == "other" and not author_name:
         error = "Please name the author."
+    elif not m.article_rate_ok(user["id"]):
+        error = "You're publishing too fast. Please wait a few minutes before submitting another article."
     else:
         publish_at = m.parse_dt_field(schedule_raw)
         cid = int(category_id)
         auto_pub = m.can_publish(user, cid)
         aid = m.create_article(cid, title, teaser, body, sources, author_mode,
                                 author_name, user["id"], publish_at, tags, auto_pub)
+        m.record_article_action(user["id"])
         art = m.get_article(aid)
         m.print_header()
         print(m.nav_bar(user, token))

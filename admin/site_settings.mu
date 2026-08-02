@@ -19,8 +19,8 @@ if action == "save":
     if not name:
         m.error("Site name must not be empty.")
     else:
-        m.set_setting("site_name", name)
-        m.set_setting("site_description", desc)
+        m.set_setting("site_name", m.escape_micron(name))
+        m.set_setting("site_description", m.escape_micron(desc))
         m.success("Site settings updated. Takes effect immediately on the next page load.")
 
 print()

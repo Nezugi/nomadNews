@@ -27,11 +27,14 @@ m.print_header()
 if action == "reg_identity":
     if not has_id:
         m.error("No valid identity detected. Enable 'Identify to Nodes' in your NomadNet settings.")
+    elif not m.register_rate_ok(remote_id):
+        m.error("Too many registrations right now. Please try again in a bit.")
     else:
         uid, err = m.register_user_identity(username_id, remote_id)
         if err:
             m.error(err)
         else:
+            m.record_register_action(remote_id)
             new_token = m.create_session(uid)
             m.success(f"Account created! Welcome, {username_id}. You are signed in via your node identity.")
             print(m.nav_bar(m.get_user_by_id(uid), new_token))
@@ -49,11 +52,14 @@ if action == "reg_password":
             raise ValueError("Password must be at least 6 characters.")
         if pass_in != pass2_in:
             raise ValueError("Passwords do not match.")
+        if not m.register_rate_ok(remote_id if has_id else ""):
+            raise ValueError("Too many registrations right now. Please try again in a bit.")
         if m.get_user_by_name(username):
             raise ValueError("Username already taken.")
         uid = m.create_user(username, pass_in)
         if not uid:
             raise ValueError("Registration failed.")
+        m.record_register_action(remote_id if has_id else "")
         new_token = m.create_session(uid)
         m.success("Account created! You are now logged in.")
         print(m.nav_bar(m.get_user_by_id(uid), new_token))

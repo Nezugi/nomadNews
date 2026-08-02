@@ -54,10 +54,13 @@ if action == "submit":
         error = "Title is required."
     elif not body:
         error = "Body text is required."
+    elif not m.article_rate_ok(user["id"]):
+        error = "You're submitting too fast. Please wait a few minutes before submitting another article."
     else:
         cid = int(category_id)
         aid = m.create_article(cid, title, teaser, body, sources, "self",
                                 "", user["id"], None, tags, auto_publish=False)
+        m.record_article_action(user["id"])
         m.print_header()
         print(m.nav_bar(user, token))
         print()

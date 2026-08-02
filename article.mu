@@ -124,11 +124,17 @@ if user and m.can_create_list(user):
 action = os.environ.get("var_action", "")
 posted_comment = False
 
+rate_limited = ""
+
 if action == "vote" and user and m.can_vote(user):
-    cid = m.safe_int(os.environ.get("var_cid", "0"))
-    value = m.safe_int(os.environ.get("var_value", "0"))
-    if value in (1, -1) and m.get_comment(cid):
-        m.vote_comment(cid, user["id"], value)
+    if not m.vote_rate_ok(user["id"]):
+        rate_limited = "You're voting too fast. Please slow down."
+    else:
+        cid = m.safe_int(os.environ.get("var_cid", "0"))
+        value = m.safe_int(os.environ.get("var_value", "0"))
+        if value in (1, -1) and m.get_comment(cid):
+            m.vote_comment(cid, user["id"], value)
+            m.record_vote_action(user["id"])
 
 if action == "delete_comment" and user:
     cid = m.safe_int(os.environ.get("var_cid", "0"))
@@ -137,12 +143,19 @@ if action == "delete_comment" and user:
         m.delete_comment(cid)
 
 if action == "comment" and user and m.can_comment(user):
-    body = os.environ.get("field_body", "").strip()
-    parent_raw = os.environ.get("var_reply", "")
-    parent_id = int(parent_raw) if parent_raw.isdigit() else None
-    if body:
-        m.create_comment(aid, parent_id, user["id"], body)
-        posted_comment = True
+    if not m.comment_rate_ok(user["id"]):
+        rate_limited = "You're commenting too fast. Please wait a bit before posting again."
+    else:
+        body = os.environ.get("field_body", "").strip()
+        parent_raw = os.environ.get("var_reply", "")
+        parent_id = int(parent_raw) if parent_raw.isdigit() else None
+        if body:
+            m.create_comment(aid, parent_id, user["id"], body)
+            m.record_comment_action(user["id"])
+            posted_comment = True
+
+if rate_limited:
+    m.error(rate_limited)
 
 reply_raw = os.environ.get("var_reply", "")
 reply_id = int(reply_raw) if reply_raw.isdigit() and not posted_comment else None

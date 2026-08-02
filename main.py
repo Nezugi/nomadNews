@@ -217,6 +217,13 @@ def init_db():
         last_attempt TEXT,
         locked_until TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS action_log (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        key        TEXT NOT NULL,   -- e.g. "user:5", "identity:<hash>", "global"
+        action     TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
     """)
 
     con.commit()
@@ -254,6 +261,10 @@ def cleanup():
     now = _now()
     con = get_db()
     con.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+    # 24h is comfortably past the longest rate-limit window (1h, for
+    # per-identity registration), so nothing still-relevant is ever purged.
+    log_cutoff = (datetime.utcnow() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S")
+    con.execute("DELETE FROM action_log WHERE created_at < ?", (log_cutoff,))
     con.commit()
     con.close()
 
@@ -308,6 +319,77 @@ def clear_login_failures(username):
     con.execute("DELETE FROM login_failures WHERE username=?", (username,))
     con.commit()
     con.close()
+
+
+# ─────────────────────────────────────────────
+# Generic action rate-limiting (comments/articles/votes/registration)
+# ─────────────────────────────────────────────
+# Reticulum gives no IP address to key off, and identities are free to
+# generate, so these limits are a speed bump against scripted flooding by
+# an already-authorized account (or, for registration, a blunt sitewide
+# cap plus a per-identity one when an identity is present) — not a hard
+# guarantee against a determined attacker running many throwaway accounts.
+COMMENT_RATE_LIMIT           = (5, 60)     # 5 comments per 60s per user
+ARTICLE_RATE_LIMIT           = (3, 300)    # 3 articles per 5 min per user
+VOTE_RATE_LIMIT              = (20, 60)    # 20 votes per 60s per user
+REGISTER_GLOBAL_RATE_LIMIT   = (10, 60)    # 10 registrations per 60s, sitewide
+REGISTER_IDENTITY_RATE_LIMIT = (2, 3600)   # 2 registrations per identity per hour
+
+
+def _rate_limit_ok(key, action, limit, window_seconds):
+    cutoff = (_dt_now() - timedelta(seconds=window_seconds)).strftime("%Y-%m-%dT%H:%M:%S")
+    con = get_db()
+    count = con.execute(
+        "SELECT COUNT(*) FROM action_log WHERE key=? AND action=? AND created_at > ?",
+        (key, action, cutoff)
+    ).fetchone()[0]
+    con.close()
+    return count < limit
+
+
+def _record_action(key, action):
+    con = get_db()
+    con.execute("INSERT INTO action_log(key,action,created_at) VALUES(?,?,?)", (key, action, _now()))
+    con.commit()
+    con.close()
+
+
+def comment_rate_ok(user_id):
+    return _rate_limit_ok(f"user:{user_id}", "comment", *COMMENT_RATE_LIMIT)
+
+
+def record_comment_action(user_id):
+    _record_action(f"user:{user_id}", "comment")
+
+
+def article_rate_ok(user_id):
+    return _rate_limit_ok(f"user:{user_id}", "article", *ARTICLE_RATE_LIMIT)
+
+
+def record_article_action(user_id):
+    _record_action(f"user:{user_id}", "article")
+
+
+def vote_rate_ok(user_id):
+    return _rate_limit_ok(f"user:{user_id}", "vote", *VOTE_RATE_LIMIT)
+
+
+def record_vote_action(user_id):
+    _record_action(f"user:{user_id}", "vote")
+
+
+def register_rate_ok(identity_hash=""):
+    if not _rate_limit_ok("global", "register", *REGISTER_GLOBAL_RATE_LIMIT):
+        return False
+    if identity_hash and not _rate_limit_ok(f"identity:{identity_hash}", "register", *REGISTER_IDENTITY_RATE_LIMIT):
+        return False
+    return True
+
+
+def record_register_action(identity_hash=""):
+    _record_action("global", "register")
+    if identity_hash:
+        _record_action(f"identity:{identity_hash}", "register")
 
 
 # ─────────────────────────────────────────────
