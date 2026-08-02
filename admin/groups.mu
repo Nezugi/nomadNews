@@ -26,7 +26,7 @@ if action == "create":
         m.success("Group created.")
 
 if action == "toggle_member" and gid:
-    uid = int(os.environ.get("var_uid", "0"))
+    uid = m.safe_int(os.environ.get("var_uid", "0"))
     con = m.get_db()
     is_member = con.execute(
         "SELECT 1 FROM user_groups WHERE user_id=? AND group_id=?", (uid, gid)

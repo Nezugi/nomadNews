@@ -35,4 +35,5 @@ print(f"`[Default New-User Rights`{m.page_path}/admin/default_permissions.mu`ses
 print(f"`[Breaking News`{m.page_path}/admin/breaking_news.mu`session={token}]")
 print(f"`[Rejected Archive`{m.page_path}/admin/rejected_archive.mu`session={token}]")
 print(f"`[Withdrawn Archive`{m.page_path}/admin/withdrawn_archive.mu`session={token}]")
+print(f"`[Backup & Restore`{m.page_path}/admin/backup.mu`session={token}]")
 m.print_footer()

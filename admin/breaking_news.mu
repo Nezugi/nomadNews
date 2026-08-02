@@ -14,7 +14,7 @@ print(f">{m.site_name} — Breaking News")
 print(m.nav_bar(user, token, back_url=back))
 
 if action == "unset":
-    aid = int(os.environ.get("var_id", "0"))
+    aid = m.safe_int(os.environ.get("var_id", "0"))
     m.unset_breaking_news(aid)
     m.success("Removed from Breaking News.")
 

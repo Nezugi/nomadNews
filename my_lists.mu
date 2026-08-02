@@ -26,7 +26,7 @@ if action == "create":
         m.success("List created.")
 
 if action == "delete":
-    lid = int(os.environ.get("var_lid", "0"))
+    lid = m.safe_int(os.environ.get("var_lid", "0"))
     lst = m.get_list(lid)
     if lst and lst["user_id"] == user["id"]:
         m.delete_list(lid)

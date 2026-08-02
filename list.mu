@@ -22,7 +22,7 @@ if not lst or lst["user_id"] != user["id"]:
 
 action = os.environ.get("var_action", "")
 if action == "remove":
-    aid = int(os.environ.get("var_aid", "0"))
+    aid = m.safe_int(os.environ.get("var_aid", "0"))
     m.remove_from_list(lid, aid)
     m.success("Removed from list.")
 

@@ -14,7 +14,7 @@ print(m.nav_bar(user, token, back_url=back))
 
 action = os.environ.get("var_action", "")
 if action == "restore":
-    aid = int(os.environ.get("var_id", "0"))
+    aid = m.safe_int(os.environ.get("var_id", "0"))
     m.restore_withdrawn_article(aid)
     m.success("Restored — published again.")
 

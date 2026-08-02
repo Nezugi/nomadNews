@@ -20,7 +20,7 @@ if not mod_cats:
 
 action = os.environ.get("var_action", "")
 if action == "delete":
-    cid = int(os.environ.get("var_cid", "0"))
+    cid = m.safe_int(os.environ.get("var_cid", "0"))
     target = m.get_comment(cid)
     if target:
         art = m.get_article(target["article_id"])

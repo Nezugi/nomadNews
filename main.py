@@ -7,13 +7,16 @@ import sqlite3
 import hashlib
 import secrets
 import os
+import json
 from datetime import datetime, timedelta, timezone
 
 # ─────────────────────────────────────────────
 # CONFIGURATION — adjust here
 # ─────────────────────────────────────────────
 storage_path = "/home/user/.nomadNews"        # Path to database — specify actual user!
+files_path   = "/home/user/.nomadnetwork/storage/files/news"  # Backup export/import dir — must match the node's storage/files, specify actual user!
 page_path    = ":/page/news"                  # Node path — must start with :
+file_path    = ":/file/news"                  # Node download path for files_path — must start with :
 site_name        = "nomadNews"                    # Display name
 site_description = "Community news portal"        # Short description
 node_homepage = ":/page/index.mu"             # Node homepage
@@ -28,10 +31,14 @@ DB_PATH = os.path.join(storage_path, "news.db")
 
 def get_db():
     os.makedirs(storage_path, exist_ok=True)
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=10)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
+    # Every .mu request is its own fresh process (per the whole suite's CGI
+    # model); concurrent requests hitting the same DB file would otherwise
+    # fail immediately with "database is locked" instead of briefly waiting.
+    con.execute("PRAGMA busy_timeout=10000")
     return con
 
 
@@ -203,6 +210,13 @@ def init_db():
         key   TEXT PRIMARY KEY,
         value TEXT DEFAULT ''
     );
+
+    CREATE TABLE IF NOT EXISTS login_failures (
+        username     TEXT PRIMARY KEY,
+        attempts     INTEGER DEFAULT 0,
+        last_attempt TEXT,
+        locked_until TEXT
+    );
     """)
 
     con.commit()
@@ -257,6 +271,43 @@ def hash_password(password, salt=None):
 def check_password(password, pw_hash, pw_salt):
     h, _ = hash_password(password, pw_salt)
     return h == pw_hash
+
+
+# ─────────────────────────────────────────────
+# Login brute-force protection
+# ─────────────────────────────────────────────
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_LOCKOUT_MINUTES = 15
+
+
+def is_login_locked(username):
+    con = get_db()
+    row = con.execute("SELECT locked_until FROM login_failures WHERE username=?", (username,)).fetchone()
+    con.close()
+    return bool(row and row["locked_until"] and row["locked_until"] > _now())
+
+
+def record_login_failure(username):
+    con = get_db()
+    row = con.execute("SELECT attempts FROM login_failures WHERE username=?", (username,)).fetchone()
+    attempts = (row["attempts"] if row else 0) + 1
+    locked_until = None
+    if attempts >= LOGIN_MAX_ATTEMPTS:
+        locked_until = (_dt_now() + timedelta(minutes=LOGIN_LOCKOUT_MINUTES)).strftime("%Y-%m-%dT%H:%M:%S")
+    con.execute("""
+        INSERT INTO login_failures(username,attempts,last_attempt,locked_until) VALUES(?,?,?,?)
+        ON CONFLICT(username) DO UPDATE SET
+            attempts=excluded.attempts, last_attempt=excluded.last_attempt, locked_until=excluded.locked_until
+    """, (username, attempts, _now(), locked_until))
+    con.commit()
+    con.close()
+
+
+def clear_login_failures(username):
+    con = get_db()
+    con.execute("DELETE FROM login_failures WHERE username=?", (username,))
+    con.commit()
+    con.close()
 
 
 # ─────────────────────────────────────────────
@@ -1340,6 +1391,105 @@ def search_articles(user, query, limit=50):
 
 
 # ─────────────────────────────────────────────
+# Backup / Restore (admin/backup.mu)
+# ─────────────────────────────────────────────
+# sessions and login_failures are deliberately excluded — ephemeral/security
+# state, no value in a backup. article_views is excluded too — it can grow
+# very large, is low-value (the aggregate views count on each article is a
+# normal column and survives fine), and its raw rows are effectively a log
+# of who viewed what, which isn't something a backup file should carry.
+BACKUP_TABLES = [
+    "users", "user_permissions", "groups", "user_groups", "categories",
+    "category_groups", "category_permissions", "tags", "articles",
+    "article_tags", "comments", "comment_votes", "editor_applications",
+    "lists", "list_items", "settings",
+]
+
+
+def export_backup():
+    """Dump all content tables to a timestamped JSON file under files_path
+    and return its filename. Password hashes/salts are never included —
+    the resulting file is written under the node's public file-download
+    directory, and a salted-hash dump sitting behind a public download link
+    would let anyone offline-crack every account's password."""
+    os.makedirs(files_path, exist_ok=True)
+    con = get_db()
+    data = {}
+    for table in BACKUP_TABLES:
+        rows = [dict(r) for r in con.execute(f"SELECT * FROM {table}").fetchall()]
+        if table == "users":
+            for r in rows:
+                r.pop("pw_hash", None)
+                r.pop("pw_salt", None)
+        data[table] = rows
+    con.close()
+    filename = f"nomadnews_backup_{_dt_now().strftime('%Y%m%d_%H%M%S')}.json"
+    with open(os.path.join(files_path, filename), "w") as f:
+        json.dump(data, f, indent=2)
+    return filename
+
+
+def list_backup_files():
+    os.makedirs(files_path, exist_ok=True)
+    return sorted(
+        (f for f in os.listdir(files_path) if f.endswith(".json")),
+        reverse=True
+    )
+
+
+def delete_backup_file(filename):
+    path = os.path.join(files_path, os.path.basename(filename))
+    if os.path.isfile(path):
+        os.remove(path)
+
+
+def import_backup(filename):
+    """Replaces the full contents of every BACKUP_TABLES table with what's
+    in the given file (must already exist in files_path — there is no file
+    upload in Micron, so the admin has to place the file there themselves,
+    e.g. by re-using a previous export or copying one in over shell access).
+    Imported user accounts have no password (pw_hash/pw_salt are never in a
+    backup) — same state as a fresh identity-only account: they can log in
+    via node identity if one was linked, otherwise need a new password set
+    some other way. Returns (ok, message)."""
+    path = os.path.join(files_path, os.path.basename(filename))
+    if not os.path.isfile(path):
+        return False, "File not found."
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except Exception as e:
+        return False, f"Invalid backup file: {e}"
+
+    con = get_db()
+    total = 0
+    try:
+        con.execute("PRAGMA foreign_keys=OFF")
+        for table in reversed(BACKUP_TABLES):
+            con.execute(f"DELETE FROM {table}")
+        for table in BACKUP_TABLES:
+            for row in data.get(table, []):
+                row = dict(row)
+                if table == "users":
+                    row.setdefault("pw_hash", "")
+                    row.setdefault("pw_salt", "")
+                cols = list(row.keys())
+                placeholders = ",".join("?" * len(cols))
+                con.execute(
+                    f"INSERT INTO {table} ({','.join(cols)}) VALUES ({placeholders})",
+                    [row[c] for c in cols]
+                )
+                total += 1
+        con.commit()
+    except Exception as e:
+        con.rollback()
+        con.close()
+        return False, f"Import failed, nothing was changed: {e}"
+    con.close()
+    return True, f"Imported {total} rows across {len(BACKUP_TABLES)} tables."
+
+
+# ─────────────────────────────────────────────
 # Settings
 # ─────────────────────────────────────────────
 def get_setting(key, default=""):
@@ -1359,6 +1509,16 @@ def set_setting(key, value):
 # ─────────────────────────────────────────────
 # Misc helpers
 # ─────────────────────────────────────────────
+def safe_int(value, default=0):
+    """int(value) that never raises — malformed/malicious request params
+    (e.g. var_id=abc, var_id=1;DROP...) fall back to `default` instead of
+    crashing the whole page with an unhandled ValueError."""
+    try:
+        return int(str(value).strip())
+    except (ValueError, TypeError):
+        return default
+
+
 def escape_micron(text):
     """Neutralize Micron's control character so user-submitted text can't
     inject formatting, colors, or fake links into the rendered page."""

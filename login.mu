@@ -34,9 +34,16 @@ if action == "login":
     try:
         if not user_in or not pass_in:
             raise ValueError("Username and password are required.")
+        if m.is_login_locked(user_in):
+            raise ValueError(
+                f"Too many failed attempts for this account. Try again in up to "
+                f"{m.LOGIN_LOCKOUT_MINUTES} minutes."
+            )
         db_user = m.get_user_by_name(user_in)
         if not db_user or not m.check_password(pass_in, db_user["pw_hash"], db_user["pw_salt"]):
+            m.record_login_failure(user_in)
             raise ValueError("Invalid username or password.")
+        m.clear_login_failures(user_in)
         new_token = m.create_session(db_user["id"])
         m.print_header()
         m.success(f"Welcome, {db_user['username']}!")

@@ -102,7 +102,7 @@ print()
 if user and m.can_create_list(user):
     list_action = os.environ.get("var_action", "")
     if list_action == "add_to_list":
-        lid = int(os.environ.get("var_lid", "0"))
+        lid = m.safe_int(os.environ.get("var_lid", "0"))
         target_list = m.get_list(lid)
         if target_list and target_list["user_id"] == user["id"]:
             m.add_to_list(lid, aid)
@@ -125,13 +125,13 @@ action = os.environ.get("var_action", "")
 posted_comment = False
 
 if action == "vote" and user and m.can_vote(user):
-    cid = int(os.environ.get("var_cid", "0"))
-    value = int(os.environ.get("var_value", "0"))
+    cid = m.safe_int(os.environ.get("var_cid", "0"))
+    value = m.safe_int(os.environ.get("var_value", "0"))
     if value in (1, -1) and m.get_comment(cid):
         m.vote_comment(cid, user["id"], value)
 
 if action == "delete_comment" and user:
-    cid = int(os.environ.get("var_cid", "0"))
+    cid = m.safe_int(os.environ.get("var_cid", "0"))
     target = m.get_comment(cid)
     if target and (target["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
         m.delete_comment(cid)

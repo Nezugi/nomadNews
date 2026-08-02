@@ -41,7 +41,7 @@ picking_vis   = action == "pick_vis"
 
 # ── Toggle group membership for a restricted category ───────────────────────
 if action == "toggle_group" and cid:
-    gid = int(os.environ.get("var_gid", "0"))
+    gid = m.safe_int(os.environ.get("var_gid", "0"))
     current = {g["id"] for g in m.get_category_groups(cid)}
     m.set_category_in_group(cid, gid, gid not in current)
     m.success("Group access updated.")

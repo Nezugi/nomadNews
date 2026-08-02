@@ -22,14 +22,14 @@ if not publish_cats and not approve_cats:
 action = os.environ.get("var_action", "")
 
 if action == "publish":
-    aid = int(os.environ.get("var_id", "0"))
+    aid = m.safe_int(os.environ.get("var_id", "0"))
     art = m.get_article(aid)
     if art and m.can_publish(user, art["category_id"]):
         m.publish_article(aid, user["id"])
         m.success("Article published.")
 
 if action == "reject":
-    aid = int(os.environ.get("var_id", "0"))
+    aid = m.safe_int(os.environ.get("var_id", "0"))
     art = m.get_article(aid)
     if art and m.can_publish(user, art["category_id"]):
         reason = os.environ.get("field_reason", "").strip()
@@ -37,14 +37,14 @@ if action == "reject":
         m.success("Article rejected.")
 
 if action == "approve_editor":
-    app_id = int(os.environ.get("var_app", "0"))
+    app_id = m.safe_int(os.environ.get("var_app", "0"))
     app = m.get_application(app_id)
     if app and m.can_approve_editors(user, app["category_id"]):
         m.approve_application(app_id, user["id"])
         m.success("Editor application approved.")
 
 if action == "reject_editor":
-    app_id = int(os.environ.get("var_app", "0"))
+    app_id = m.safe_int(os.environ.get("var_app", "0"))
     app = m.get_application(app_id)
     if app and m.can_approve_editors(user, app["category_id"]):
         m.reject_application(app_id, user["id"])
