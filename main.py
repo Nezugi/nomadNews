@@ -224,6 +224,18 @@ def init_db():
         action     TEXT NOT NULL,
         created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS lxmf_submissions (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        sender_hash      TEXT    NOT NULL,
+        matched_user_id  INTEGER REFERENCES users(id),
+        category_text    TEXT    DEFAULT '',
+        title            TEXT    DEFAULT '',
+        outcome          TEXT    NOT NULL,   -- 'published' | 'pending' | 'rejected'
+        reason           TEXT    DEFAULT '',
+        article_id       INTEGER REFERENCES articles(id),
+        created_at       TEXT    DEFAULT (datetime('now'))
+    );
     """)
 
     con.commit()
@@ -285,6 +297,36 @@ def check_password(password, pw_hash, pw_salt):
 
 
 # ─────────────────────────────────────────────
+# LXMF direct-publish password
+# ─────────────────────────────────────────────
+# Shared secret that lets an LXMF submission skip the review queue and
+# publish immediately (see lxmf_bot.py). Stored hashed, not in plaintext,
+# because the settings table is included wholesale in export_backup() and
+# files_path is a node download link with no access control — the same
+# reasoning that already applies to every other password in the suite.
+LXMF_PUBLISH_PW_HASH_KEY = "lxmf_publish_pw_hash"
+LXMF_PUBLISH_PW_SALT_KEY = "lxmf_publish_pw_salt"
+
+
+def set_lxmf_publish_password(password):
+    h, salt = hash_password(password)
+    set_setting(LXMF_PUBLISH_PW_HASH_KEY, h)
+    set_setting(LXMF_PUBLISH_PW_SALT_KEY, salt)
+
+
+def lxmf_publish_password_is_set():
+    return bool(get_setting(LXMF_PUBLISH_PW_HASH_KEY, ""))
+
+
+def verify_lxmf_publish_password(candidate):
+    pw_hash = get_setting(LXMF_PUBLISH_PW_HASH_KEY, "")
+    pw_salt = get_setting(LXMF_PUBLISH_PW_SALT_KEY, "")
+    if not pw_hash:
+        return False
+    return check_password(candidate, pw_hash, pw_salt)
+
+
+# ─────────────────────────────────────────────
 # Login brute-force protection
 # ─────────────────────────────────────────────
 LOGIN_MAX_ATTEMPTS = 5
@@ -342,6 +384,10 @@ LIMIT_DEFAULTS = {
     "rl_vote_window":              60,
     "rl_article_count":            3,      # articles per window, per user
     "rl_article_window":           300,
+    "rl_lxmf_sender_count":        3,      # LXMF submissions per window, per unmatched sender hash
+    "rl_lxmf_sender_window":       300,
+    "rl_lxmf_global_count":        10,     # LXMF submissions per window, sitewide, from unmatched senders
+    "rl_lxmf_global_window":       300,
     "rl_register_global_count":    10,     # registrations per window, sitewide
     "rl_register_global_window":   60,
     "rl_register_identity_count":  2,      # registrations per window, per identity
@@ -407,6 +453,32 @@ def article_rate_ok(user_id):
 
 def record_article_action(user_id):
     _record_action(f"user:{user_id}", "article")
+
+
+def lxmf_sender_rate_ok(sender_hash):
+    """Per-sender-hash limit for LXMF submissions from senders with no
+    matching account. Deliberately NOT the same bucket as article_rate_ok()
+    — every unmatched sender is attributed to one shared fallback user, so
+    reusing article_rate_ok(fallback_user_id) here would let one spammer's
+    submissions exhaust the quota for every other anonymous sender too."""
+    return _rate_limit_ok(f"lxmfsender:{sender_hash}", "article",
+                           get_limit("rl_lxmf_sender_count"), get_limit("rl_lxmf_sender_window"))
+
+
+def record_lxmf_sender_action(sender_hash):
+    _record_action(f"lxmfsender:{sender_hash}", "article")
+
+
+def lxmf_global_rate_ok():
+    """Sitewide backstop for LXMF submissions from unmatched senders —
+    generating a new Reticulum identity is free, so the per-sender limit
+    alone isn't enough to stop a flood from many different sender hashes."""
+    return _rate_limit_ok("global", "lxmf_submit",
+                           get_limit("rl_lxmf_global_count"), get_limit("rl_lxmf_global_window"))
+
+
+def record_lxmf_global_action():
+    _record_action("global", "lxmf_submit")
 
 
 def vote_rate_ok(user_id):
@@ -552,6 +624,46 @@ def get_user_by_id(user_id):
     row = con.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
     con.close()
     return row
+
+
+def find_user_by_lxmf_address(hex_address):
+    """Case-insensitive match against the free-text lxmf_address profile
+    field, so a known LXMF sender's article submission can be attributed
+    to their real account instead of the anonymous fallback."""
+    hex_address = (hex_address or "").strip().lower()
+    if not hex_address:
+        return None
+    con = get_db()
+    row = con.execute(
+        "SELECT * FROM users WHERE LOWER(lxmf_address)=?", (hex_address,)
+    ).fetchone()
+    con.close()
+    return row
+
+
+LXMF_FALLBACK_USERNAME = "lxmf-submissions"
+
+
+def get_or_create_lxmf_fallback_user():
+    """Returns the id of the shared pseudo-account used to attribute LXMF
+    submissions from senders with no matching lxmf_address on file. Empty
+    pw_hash/pw_salt means login always fails (same 'identity-only account'
+    pattern used for imported users elsewhere in the suite)."""
+    con = get_db()
+    row = con.execute(
+        "SELECT id FROM users WHERE username=?", (LXMF_FALLBACK_USERNAME,)
+    ).fetchone()
+    if row:
+        con.close()
+        return row["id"]
+    con.execute(
+        "INSERT INTO users(username,pw_hash,pw_salt,display_name) VALUES(?,?,?,?)",
+        (LXMF_FALLBACK_USERNAME, "", "", "LXMF Submission")
+    )
+    user_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+    con.commit()
+    con.close()
+    return user_id
 
 
 def update_profile(user_id, display_name, bio, lxmf_address):
@@ -956,6 +1068,22 @@ def get_category(cat_id):
 def get_category_by_slug(slug):
     con = get_db()
     row = con.execute("SELECT * FROM categories WHERE slug=?", (slug,)).fetchone()
+    con.close()
+    return row
+
+
+def find_category_by_text(text):
+    """Case-insensitive match against a category's slug or display name.
+    Used by the LXMF submission bot, where a human types a free-text
+    category instead of picking from a list."""
+    text = (text or "").strip().lower()
+    if not text:
+        return None
+    con = get_db()
+    row = con.execute(
+        "SELECT * FROM categories WHERE LOWER(slug)=? OR LOWER(name)=?",
+        (text, text)
+    ).fetchone()
     con.close()
     return row
 
@@ -1551,6 +1679,32 @@ def search_articles(user, query, limit=50):
 
 
 # ─────────────────────────────────────────────
+# LXMF submission log (admin/lxmf_submissions.mu)
+# ─────────────────────────────────────────────
+def log_lxmf_submission(sender_hash, matched_user_id, category_text, title,
+                         outcome, reason="", article_id=None):
+    con = get_db()
+    con.execute(
+        "INSERT INTO lxmf_submissions"
+        "(sender_hash,matched_user_id,category_text,title,outcome,reason,article_id)"
+        " VALUES(?,?,?,?,?,?,?)",
+        (sender_hash, matched_user_id, category_text[:100], title[:150],
+         outcome, reason[:200], article_id)
+    )
+    con.commit()
+    con.close()
+
+
+def get_lxmf_submissions(limit=50):
+    con = get_db()
+    rows = con.execute(
+        "SELECT * FROM lxmf_submissions ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+    con.close()
+    return rows
+
+
+# ─────────────────────────────────────────────
 # Backup / Restore (admin/backup.mu)
 # ─────────────────────────────────────────────
 # sessions and login_failures are deliberately excluded — ephemeral/security
@@ -1562,7 +1716,7 @@ BACKUP_TABLES = [
     "users", "user_permissions", "groups", "user_groups", "categories",
     "category_groups", "category_permissions", "tags", "articles",
     "article_tags", "comments", "comment_votes", "editor_applications",
-    "lists", "list_items", "settings",
+    "lists", "list_items", "settings", "lxmf_submissions",
 ]
 
 
@@ -1571,7 +1725,10 @@ def export_backup():
     and return its filename. Password hashes/salts are never included —
     the resulting file is written under the node's public file-download
     directory, and a salted-hash dump sitting behind a public download link
-    would let anyone offline-crack every account's password."""
+    would let anyone offline-crack every account's password (or the LXMF
+    direct-publish password, same reasoning). A restored install needs a
+    fresh admin login (see create_admin.py) and a fresh LXMF publish
+    password, same disaster-recovery pattern as every other suite app."""
     os.makedirs(files_path, exist_ok=True)
     con = get_db()
     data = {}
@@ -1581,6 +1738,9 @@ def export_backup():
             for r in rows:
                 r.pop("pw_hash", None)
                 r.pop("pw_salt", None)
+        if table == "settings":
+            rows = [r for r in rows
+                    if r["key"] not in (LXMF_PUBLISH_PW_HASH_KEY, LXMF_PUBLISH_PW_SALT_KEY)]
         data[table] = rows
     con.close()
     filename = f"nomadnews_backup_{_dt_now().strftime('%Y%m%d_%H%M%S')}.json"

@@ -37,4 +37,5 @@ print(f"`[Rejected Archive`{m.page_path}/admin/rejected_archive.mu`session={toke
 print(f"`[Withdrawn Archive`{m.page_path}/admin/withdrawn_archive.mu`session={token}]")
 print(f"`[Backup & Restore`{m.page_path}/admin/backup.mu`session={token}]")
 print(f"`[Site Protection Limits`{m.page_path}/admin/limits.mu`session={token}]")
+print(f"`[LXMF Submissions`{m.page_path}/admin/lxmf_submissions.mu`session={token}]")
 m.print_footer()

@@ -29,6 +29,12 @@ GROUPS = [
         ("rl_article_count",  "rl_article_count",  "Max articles per user, per window", ""),
         ("rl_article_window", "rl_article_window", "Window length", "seconds"),
     ]),
+    ("LXMF Submissions (unmatched senders)", [
+        ("rl_lxmf_sender_count",  "rl_lxmf_sender_count",  "Max submissions per sender, per window", ""),
+        ("rl_lxmf_sender_window", "rl_lxmf_sender_window", "Per-sender window length", "seconds"),
+        ("rl_lxmf_global_count",  "rl_lxmf_global_count",  "Max submissions sitewide, per window", ""),
+        ("rl_lxmf_global_window", "rl_lxmf_global_window", "Sitewide window length", "seconds"),
+    ]),
     ("Registration", [
         ("rl_register_global_count",    "rl_register_global_count",    "Max registrations sitewide, per window", ""),
         ("rl_register_global_window",   "rl_register_global_window",   "Sitewide window length", "seconds"),

@@ -10,9 +10,20 @@ user  = m.require_login(token)
 m.print_header()
 print(m.nav_bar(user, token))
 
+lxmf_bot_address = m.get_setting("lxmf_bot_address", "")
+
+def print_lxmf_hint():
+    if not lxmf_bot_address:
+        return
+    print()
+    print(">>Or Submit via LXMF")
+    print(f"`F777Send a message to:`f {m.lxmf_link(lxmf_bot_address)}")
+    print("`F777Format: `f`F4afCategory/-/Title/-/Article text/-/Sources`f")
+
 if not m.can_submit_article(user):
     print()
     m.error("You don't have permission to submit articles.")
+    print_lxmf_hint()
     m.print_footer()
     sys.exit()
 
@@ -31,6 +42,7 @@ if not category_id:
     for c in visible_cats:
         cid_opt = c["id"]
         print(f"{m.category_badge(c)}  `[choose`{nav_link(f'category={cid_opt}')}]")
+    print_lxmf_hint()
     print()
     m.print_footer()
     sys.exit()
