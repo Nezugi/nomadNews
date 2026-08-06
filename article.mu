@@ -84,10 +84,6 @@ if art["edited_at"]:
     print(f"`F555Last edited {m.fmt_time(art['edited_at'])} by {editor_name}`f")
 print()
 
-if art["teaser"]:
-    print(f"`!{art['teaser']}`!")
-    print()
-
 for line in art["body"].split("\n"):
     print(line)
 print()
