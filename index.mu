@@ -65,6 +65,8 @@ for cat in m.get_visible_categories(user):
         pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
         print(f"`[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}  "
               f"`F777({art['views']} views)`f")
+        if art["teaser"]:
+            print(f"`F777{art['teaser']}`f")
 
 if not any_category_articles:
     print("`F777No articles yet.`f")
