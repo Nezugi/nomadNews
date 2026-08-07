@@ -35,12 +35,12 @@ if pinned:
 
 pinned_ids = {a["id"] for a in pinned}
 
-# ─── Top 3 this week, by views ────────────────────────────────────────────────
+# ─── Newest News ──────────────────────────────────────────────────────────────
 print()
-print(">>Top 3 This Week")
-top3 = m.get_top_viewed_this_week(list(visible_ids), limit=3)
+print(">>Newest News")
+top3 = m.get_latest_articles(list(visible_ids), limit=3)
 if not top3:
-    print("`F777No articles this week yet.`f")
+    print("`F777No articles yet.`f")
 for art in top3:
     cat = m.get_category(art["category_id"])
     pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""

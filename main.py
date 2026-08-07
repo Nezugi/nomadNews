@@ -1239,21 +1239,19 @@ def get_articles(category_id=None, status="published", limit=100):
     return rows
 
 
-def get_top_viewed_this_week(category_ids, limit=3):
-    """Most-viewed published articles from the last 7 days, restricted to
-    the given category ids (so callers can pass a user's visible set)."""
+def get_latest_articles(category_ids, limit=3):
+    """Most recently published articles, restricted to the given category
+    ids (so callers can pass a user's visible set)."""
     if not category_ids:
         return []
-    cutoff = (_dt_now() - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
     placeholders = ",".join("?" * len(category_ids))
     con = get_db()
     rows = con.execute(f"""
         SELECT * FROM articles WHERE status='published'
         AND (publish_at IS NULL OR publish_at <= ?)
-        AND published_at >= ?
         AND category_id IN ({placeholders})
-        ORDER BY views DESC LIMIT ?
-    """, [_now(), cutoff, *category_ids, limit]).fetchall()
+        ORDER BY published_at DESC, id DESC LIMIT ?
+    """, [_now(), *category_ids, limit]).fetchall()
     con.close()
     return rows
 
