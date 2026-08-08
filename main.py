@@ -256,6 +256,7 @@ def init_db():
 
     _migrate_column(c, "user_permissions", "can_edit_about", "INTEGER DEFAULT 0")
     _migrate_column(c, "user_permissions", "can_manage_backup", "INTEGER DEFAULT 0")
+    _migrate_column(c, "articles", "breaking_headline", "TEXT DEFAULT ''")
     con.commit()
 
     con.close()
@@ -1380,9 +1381,11 @@ def record_view(article_id, viewer_key):
     return counted
 
 
-def set_breaking_news(article_id, user_id):
+def set_breaking_news(article_id, user_id, headline=""):
     """Mark an article as breaking news. If MAX_BREAKING_NEWS are already active,
-    the oldest active one is retired first so editors are never blocked."""
+    the oldest active one is retired first so editors are never blocked.
+    headline: short blurb shown on the homepage breaking news bar — falls
+    back to the article's normal teaser wherever it's displayed if left blank."""
     con = get_db()
     now_dt = _dt_now()
     cutoff = (now_dt - timedelta(hours=BREAKING_NEWS_TTL_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
@@ -1391,16 +1394,16 @@ def set_breaking_news(article_id, user_id):
         ORDER BY breaking_set_at ASC
     """, (cutoff,)).fetchall()
     if len(active) >= MAX_BREAKING_NEWS:
-        con.execute("UPDATE articles SET is_breaking=0 WHERE id=?", (active[0]["id"],))
-    con.execute("UPDATE articles SET is_breaking=1, breaking_set_at=? WHERE id=?",
-                (_now(), article_id))
+        con.execute("UPDATE articles SET is_breaking=0, breaking_headline='' WHERE id=?", (active[0]["id"],))
+    con.execute("UPDATE articles SET is_breaking=1, breaking_set_at=?, breaking_headline=? WHERE id=?",
+                (_now(), escape_micron(headline)[:150], article_id))
     con.commit()
     con.close()
 
 
 def unset_breaking_news(article_id):
     con = get_db()
-    con.execute("UPDATE articles SET is_breaking=0 WHERE id=?", (article_id,))
+    con.execute("UPDATE articles SET is_breaking=0, breaking_headline='' WHERE id=?", (article_id,))
     con.commit()
     con.close()
 
@@ -1983,6 +1986,12 @@ def profile_link(username, user_id, token=""):
 
 def category_badge(category):
     return f"`F{category['color']}{category['icon']} {category['name']}`f"
+
+
+def breaking_badge(text="BREAKING NEWS"):
+    """Yellow background, black text — matches how breaking news is styled
+    everywhere it appears (article page, homepage, category listing)."""
+    return f"`Bff0`F000{text}`b`f"
 
 
 def lxmf_link(address):

@@ -65,7 +65,8 @@ if action == "toggle_breaking" and m.can_breaking_news(user, art["category_id"])
         m.unset_breaking_news(aid)
         m.success("Removed from Breaking News.")
     else:
-        m.set_breaking_news(aid, user["id"])
+        headline = os.environ.get("field_breaking_headline", "").strip()
+        m.set_breaking_news(aid, user["id"], headline)
         m.success("Marked as Breaking News.")
     art = m.get_article(aid)
 
@@ -130,8 +131,13 @@ if art["status"] == "published":
         print()
 
     if m.can_breaking_news(user, art["category_id"]):
-        label = "Remove from Breaking News" if art["is_breaking"] else "Mark as Breaking News"
-        print(f"`[{label}`{m.page_path}/edit_article.mu`id={aid}|action=toggle_breaking|session={token}]")
+        if art["is_breaking"]:
+            print(f"`[Remove from Breaking News`{m.page_path}/edit_article.mu`id={aid}|action=toggle_breaking|session={token}]")
+        else:
+            print(">>Mark as Breaking News")
+            print("Short headline (shown on the homepage):")
+            print("`B333`<50|breaking_headline`>`b")
+            print(f"`[Mark as Breaking News`{m.page_path}/edit_article.mu`*|id={aid}|action=toggle_breaking|session={token}]")
         print()
 
     if m.can_publish(user, art["category_id"]):

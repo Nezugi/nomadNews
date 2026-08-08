@@ -16,10 +16,11 @@ visible_ids = {c["id"] for c in m.get_visible_categories(user)}
 breaking = [a for a in m.get_active_breaking_news() if a["category_id"] in visible_ids]
 if breaking:
     print()
-    print(">>`Ff55BREAKING NEWS`f")
+    print(f">>{m.breaking_badge()}")
     for art in breaking:
+        blurb = art["breaking_headline"] or art["teaser"]
         print(f"`Ff55●`f `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]  "
-              f"`F777{art['teaser']}`f")
+              f"`F777{blurb}`f")
 
 # ─── Pinned articles ─────────────────────────────────────────────────────────
 pinned = [a for a in m.get_pinned_articles() if a["category_id"] in visible_ids]

@@ -38,6 +38,18 @@ if art["status"] != "published" and not (preview and (is_reviewer or is_owner)):
     m.print_footer()
     sys.exit()
 
+can_toggle_breaking = user and art["status"] == "published" and m.can_breaking_news(user, cat["id"])
+breaking_notice = ""
+if os.environ.get("var_action", "") == "toggle_breaking" and can_toggle_breaking:
+    if art["is_breaking"]:
+        m.unset_breaking_news(aid)
+        breaking_notice = "Removed from Breaking News."
+    else:
+        headline = os.environ.get("field_breaking_headline", "").strip()
+        m.set_breaking_news(aid, user["id"], headline)
+        breaking_notice = "Marked as Breaking News."
+    art = m.get_article(aid)
+
 if art["status"] == "published":
     # Sitewide load guard: applies to every viewer regardless of who they
     # are, since per-viewer limits alone can't stop many cheaply-generated
@@ -66,11 +78,14 @@ print()
 if art["status"] != "published":
     print(f"`Fca4[PREVIEW — status: {art['status']}]`f")
     print()
+if breaking_notice:
+    m.success(breaking_notice)
+    print()
 
 print(f"{m.category_badge(cat)}")
 print(f">>`!{art['title']}`!")
 if art["is_breaking"]:
-    print("`Ff55BREAKING NEWS`f")
+    print(m.breaking_badge())
 print()
 if art["author_mode"] == "self":
     submitter = m.get_user_by_id(art["submitted_by"])
@@ -106,6 +121,17 @@ if can_edit:
 
 print(f"`[Share`{m.page_path}/share.mu`id={aid}|session={token}]")
 print()
+
+# ─── Breaking News ────────────────────────────────────────────────────────────
+if can_toggle_breaking:
+    if art["is_breaking"]:
+        print(f"`[Remove from Breaking News`{m.page_path}/article.mu`id={aid}|action=toggle_breaking|session={token}]")
+    else:
+        print(">>Mark as Breaking News")
+        print("Short headline (shown on the homepage):")
+        print("`B333`<50|breaking_headline`>`b")
+        print(f"`[Mark as Breaking News`{m.page_path}/article.mu`*|id={aid}|action=toggle_breaking|session={token}]")
+    print()
 
 # ─── Save to list ─────────────────────────────────────────────────────────────
 if user and m.can_create_list(user):

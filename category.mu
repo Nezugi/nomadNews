@@ -38,7 +38,7 @@ if not articles:
     print("`F777No articles in this category yet.`f")
 for art in articles:
     pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
-    breaking_tag = " `Ff55[BREAKING]`f" if art["is_breaking"] else ""
+    breaking_tag = " " + m.breaking_badge("[BREAKING]") if art["is_breaking"] else ""
     print(f"`[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{breaking_tag}{m.new_badge(art['published_at'])}")
     if art["teaser"]:
         print(f"`F777{art['teaser']}`f")

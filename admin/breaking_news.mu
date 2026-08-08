@@ -28,6 +28,8 @@ if not active:
 for art in active:
     cat = m.get_category(art["category_id"])
     print(f"{m.category_badge(cat)}  `!{art['title']}`!  `F777(since {m.fmt_time(art['breaking_set_at'])})`f")
+    if art["breaking_headline"]:
+        print(f"`F777{art['breaking_headline']}`f")
     print(f"`[Remove`{m.page_path}/admin/breaking_news.mu`action=unset|id={art['id']}|session={token}]")
     print()
 
