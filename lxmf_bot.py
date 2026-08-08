@@ -77,9 +77,13 @@ def handle_backup_request(sender_hex):
     full data export is far more sensitive than a single article."""
     matched_user = m.find_user_by_lxmf_address(sender_hex)
     if not matched_user:
-        return ("No nomadNews account is linked to this LXMF address. Set "
-                "it in your profile first, and ask an admin to grant you "
-                "backup access.")
+        return (f"No nomadNews account has this LXMF address linked: {sender_hex}\n"
+                 "Note this is your LXMF *destination* address, not your node "
+                 "identity hash used for login — they're different values "
+                 "even though they come from the same identity. Copy the "
+                 "address above into the \"LXMF address\" field on your "
+                 "nomadNews profile page, then ask an admin to grant you "
+                 "backup access if you don't already have it.")
     if not (matched_user["is_admin"] or m.can_manage_backup(matched_user)):
         return "You don't have permission to request backups."
     if not m.lxmf_backup_rate_ok(matched_user["id"]):
