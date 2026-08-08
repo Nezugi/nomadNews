@@ -35,6 +35,10 @@ GROUPS = [
         ("rl_lxmf_global_count",  "rl_lxmf_global_count",  "Max submissions sitewide, per window", ""),
         ("rl_lxmf_global_window", "rl_lxmf_global_window", "Sitewide window length", "seconds"),
     ]),
+    ("LXMF Backup Requests", [
+        ("rl_lxmf_backup_count",  "rl_lxmf_backup_count",  "Max backup requests per user, per window", ""),
+        ("rl_lxmf_backup_window", "rl_lxmf_backup_window", "Window length", "seconds"),
+    ]),
     ("Registration", [
         ("rl_register_global_count",    "rl_register_global_count",    "Max registrations sitewide, per window", ""),
         ("rl_register_global_window",   "rl_register_global_window",   "Sitewide window length", "seconds"),

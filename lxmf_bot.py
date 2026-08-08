@@ -17,11 +17,17 @@
 # Message format (fields separated by "/-/"):
 #   Submit for review:  Category/-/Title/-/Article text/-/Sources
 #   Publish directly:   Password/-/Category/-/Title/-/Article text/-/Sources
+#   Request a backup:   BACKUP
 #
 # The publish password is set in the admin panel
 # (:/page/news/admin/lxmf_submissions.mu). Anyone who knows it can publish
 # straight to any category with no editor review — treat it like the admin
 # password.
+#
+# BACKUP has no password — it requires the sender's LXMF address to match
+# an account (set in your profile) that's an admin or has the
+# can_manage_backup permission (admin/permissions.mu). The full backup is
+# sent back as plain text in the reply message.
 
 import sys, os, time, threading
 from queue import Queue
@@ -64,11 +70,39 @@ def make_teaser(body, max_len=150):
     return cut + "…"
 
 
+def handle_backup_request(sender_hex):
+    """Handles a "BACKUP" command message. Requires the sender's LXMF
+    address to match an account that's an admin or has can_manage_backup —
+    unlike article submission, there's no shared password here, since a
+    full data export is far more sensitive than a single article."""
+    matched_user = m.find_user_by_lxmf_address(sender_hex)
+    if not matched_user:
+        return ("No nomadNews account is linked to this LXMF address. Set "
+                "it in your profile first, and ask an admin to grant you "
+                "backup access.")
+    if not (matched_user["is_admin"] or m.can_manage_backup(matched_user)):
+        return "You don't have permission to request backups."
+    if not m.lxmf_backup_rate_ok(matched_user["id"]):
+        return "You're requesting backups too fast. Please wait a while and try again."
+
+    filename = m.export_backup()
+    path = os.path.join(m.files_path, filename)
+    with open(path, "r", encoding="utf-8") as f:
+        backup_json = f.read()
+    m.record_lxmf_backup_action(matched_user["id"])
+    return f"Backup {filename}:\n\n{backup_json}"
+
+
 def process_message(content, sender_hash):
     """Parses and applies one incoming message. Returns the reply text.
     sender_hash: raw bytes, as delivered on the LXMessage."""
     sender_hex = RNS.hexrep(sender_hash, delimit=False)
-    parts = (content or "").strip().split(FIELD_SEP, maxsplit=4)
+    content = (content or "").strip()
+
+    if content.upper() == "BACKUP":
+        return handle_backup_request(sender_hex)
+
+    parts = content.split(FIELD_SEP, maxsplit=4)
 
     if len(parts) == 5:
         pw, cat_text, title, body, sources = [p.strip() for p in parts]
@@ -211,6 +245,7 @@ def main():
     print(f"Submission address: {address_hex}")
     print(f"Submit for review:  Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources")
     print(f"Publish directly:   Password{FIELD_SEP}Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources")
+    print("Request a backup:   BACKUP  (requires admin or can_manage_backup permission)")
     print("Press Ctrl+C to stop.")
 
     threading.Thread(target=announce_loop, daemon=True).start()

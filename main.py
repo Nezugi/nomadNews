@@ -255,6 +255,7 @@ def init_db():
         con.commit()
 
     _migrate_column(c, "user_permissions", "can_edit_about", "INTEGER DEFAULT 0")
+    _migrate_column(c, "user_permissions", "can_manage_backup", "INTEGER DEFAULT 0")
     con.commit()
 
     con.close()
@@ -388,6 +389,8 @@ LIMIT_DEFAULTS = {
     "rl_lxmf_sender_window":       300,
     "rl_lxmf_global_count":        10,     # LXMF submissions per window, sitewide, from unmatched senders
     "rl_lxmf_global_window":       300,
+    "rl_lxmf_backup_count":        3,      # LXMF backup requests per window, per user
+    "rl_lxmf_backup_window":       3600,
     "rl_register_global_count":    10,     # registrations per window, sitewide
     "rl_register_global_window":   60,
     "rl_register_identity_count":  2,      # registrations per window, per identity
@@ -479,6 +482,15 @@ def lxmf_global_rate_ok():
 
 def record_lxmf_global_action():
     _record_action("global", "lxmf_submit")
+
+
+def lxmf_backup_rate_ok(user_id):
+    return _rate_limit_ok(f"user:{user_id}", "lxmf_backup",
+                           get_limit("rl_lxmf_backup_count"), get_limit("rl_lxmf_backup_window"))
+
+
+def record_lxmf_backup_action(user_id):
+    _record_action(f"user:{user_id}", "lxmf_backup")
 
 
 def vote_rate_ok(user_id):
@@ -755,16 +767,17 @@ def get_user_permissions(user_id):
     return row
 
 
-def set_user_permissions(user_id, can_comment, can_vote, can_submit_article, can_create_list, can_edit_about=0):
+def set_user_permissions(user_id, can_comment, can_vote, can_submit_article, can_create_list,
+                          can_edit_about=0, can_manage_backup=0):
     con = get_db()
     con.execute("""
-        INSERT INTO user_permissions(user_id,can_comment,can_vote,can_submit_article,can_create_list,can_edit_about)
-        VALUES(?,?,?,?,?,?)
+        INSERT INTO user_permissions(user_id,can_comment,can_vote,can_submit_article,can_create_list,can_edit_about,can_manage_backup)
+        VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(user_id) DO UPDATE SET
             can_comment=excluded.can_comment, can_vote=excluded.can_vote,
             can_submit_article=excluded.can_submit_article, can_create_list=excluded.can_create_list,
-            can_edit_about=excluded.can_edit_about
-    """, (user_id, can_comment, can_vote, can_submit_article, can_create_list, can_edit_about))
+            can_edit_about=excluded.can_edit_about, can_manage_backup=excluded.can_manage_backup
+    """, (user_id, can_comment, can_vote, can_submit_article, can_create_list, can_edit_about, can_manage_backup))
     con.commit()
     con.close()
 
@@ -812,6 +825,15 @@ def can_edit_about(user):
         return True
     p = get_user_permissions(user["id"])
     return bool(p and p["can_edit_about"])
+
+
+def can_manage_backup(user):
+    if not user:
+        return False
+    if user["is_admin"]:
+        return True
+    p = get_user_permissions(user["id"])
+    return bool(p and p["can_manage_backup"])
 
 
 # ─────────────────────────────────────────────
@@ -1881,6 +1903,8 @@ def nav_bar(user, token="", back_url=None):
         line2.append(f"`[My Lists`{page_path}/my_lists.mu`session={token}]")
         if user["is_admin"]:
             line2.append(f"`F1a6`[Admin`{page_path}/admin/admin.mu`session={token}]`f")
+        elif can_manage_backup(user):
+            line2.append(f"`[Backup`{page_path}/admin/backup.mu`session={token}]")
         line2.append(f"`[Logout`{page_path}/logout.mu`session={token}]")
         lines.append("  ".join(line2))
 
@@ -1992,6 +2016,15 @@ def require_login(token):
 def require_admin(token):
     user = require_login(token)
     if not user["is_admin"]:
+        error("Access denied.")
+        exit()
+    return user
+
+
+def require_backup_access(token):
+    """Admins, or users explicitly granted can_manage_backup."""
+    user = require_login(token)
+    if not user["is_admin"] and not can_manage_backup(user):
         error("Access denied.")
         exit()
     return user

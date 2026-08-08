@@ -32,6 +32,7 @@ USER_FIELDS = [
     ("submit",  "can_submit_article", "Submit articles for review"),
     ("list",    "can_create_list",    "Create reading lists"),
     ("about",   "can_edit_about",     "Edit the About page"),
+    ("backup",  "can_manage_backup",  "Create & download backups"),
 ]
 
 # ── Toggle a single category right ────────────────────────────────────────────
@@ -67,7 +68,7 @@ if action == "toggle_user" and uid_str:
         current[col_map[field]] = 0 if current[col_map[field]] else 1
         m.set_user_permissions(uid, current["can_comment"], current["can_vote"],
                                 current["can_submit_article"], current["can_create_list"],
-                                current["can_edit_about"])
+                                current["can_edit_about"], current["can_manage_backup"])
         m.success("User permissions updated.")
     except Exception as e:
         m.error(f"Error: {e}")
