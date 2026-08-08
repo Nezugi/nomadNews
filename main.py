@@ -1901,6 +1901,7 @@ def nav_bar(user, token="", back_url=None):
         if can_moderate_anywhere(user):
             line2.append(f"`[Moderate Comments`{page_path}/moderate_comments.mu`session={token}]")
         line2.append(f"`[My Lists`{page_path}/my_lists.mu`session={token}]")
+        line2.append(f"`[Profile`{page_path}/profile.mu`uid={user['id']}|session={token}]")
         if user["is_admin"]:
             line2.append(f"`F1a6`[Admin`{page_path}/admin/admin.mu`session={token}]`f")
         elif can_manage_backup(user):
