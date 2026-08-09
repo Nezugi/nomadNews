@@ -38,4 +38,5 @@ print(f"`[Withdrawn Archive`{m.page_path}/admin/withdrawn_archive.mu`session={to
 print(f"`[Backup & Restore`{m.page_path}/admin/backup.mu`session={token}]")
 print(f"`[Site Protection Limits`{m.page_path}/admin/limits.mu`session={token}]")
 print(f"`[LXMF Submissions`{m.page_path}/admin/lxmf_submissions.mu`session={token}]")
+print(f"`Ff55`[Emergency Wipe`{m.page_path}/admin/wipe_settings.mu`session={token}]`f")
 m.print_footer()

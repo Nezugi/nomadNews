@@ -236,6 +236,14 @@ def init_db():
         article_id       INTEGER REFERENCES articles(id),
         created_at       TEXT    DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS wipe_attempts (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        sender_hash TEXT    NOT NULL,
+        step        INTEGER NOT NULL,   -- 1 or 2
+        success     INTEGER NOT NULL,
+        created_at  TEXT    DEFAULT (datetime('now'))
+    );
     """)
 
     con.commit()
@@ -329,6 +337,88 @@ def verify_lxmf_publish_password(candidate):
 
 
 # ─────────────────────────────────────────────
+# Emergency wipe (see lxmf_bot.py — LXMF-only, WIPE command)
+# ─────────────────────────────────────────────
+# Two-password, two-message, same-sender-bound destruction of the entire
+# database and all files. Disabled by default even once both passwords are
+# set — the separate enable flag is a deliberate extra safety gate.
+WIPE_PW1_HASH_KEY      = "wipe_pw1_hash"
+WIPE_PW1_SALT_KEY      = "wipe_pw1_salt"
+WIPE_PW2_HASH_KEY      = "wipe_pw2_hash"
+WIPE_PW2_SALT_KEY      = "wipe_pw2_salt"
+WIPE_ENABLED_KEY       = "wipe_enabled"
+WIPE_PENDING_SENDER_KEY = "wipe_pending_sender"
+WIPE_PENDING_SINCE_KEY  = "wipe_pending_since"
+WIPE_PENDING_WINDOW_SECONDS = 15 * 60
+
+
+def set_wipe_passwords(pw1, pw2):
+    h1, s1 = hash_password(pw1)
+    h2, s2 = hash_password(pw2)
+    set_setting(WIPE_PW1_HASH_KEY, h1)
+    set_setting(WIPE_PW1_SALT_KEY, s1)
+    set_setting(WIPE_PW2_HASH_KEY, h2)
+    set_setting(WIPE_PW2_SALT_KEY, s2)
+
+
+def wipe_passwords_are_set():
+    return bool(get_setting(WIPE_PW1_HASH_KEY, "")) and bool(get_setting(WIPE_PW2_HASH_KEY, ""))
+
+
+def wipe_is_enabled():
+    return wipe_passwords_are_set() and get_setting(WIPE_ENABLED_KEY, "0") == "1"
+
+
+def set_wipe_enabled(enabled):
+    set_setting(WIPE_ENABLED_KEY, "1" if enabled else "0")
+
+
+def verify_wipe_password1(candidate):
+    pw_hash = get_setting(WIPE_PW1_HASH_KEY, "")
+    pw_salt = get_setting(WIPE_PW1_SALT_KEY, "")
+    if not pw_hash:
+        return False
+    return check_password(candidate, pw_hash, pw_salt)
+
+
+def verify_wipe_password2(candidate):
+    pw_hash = get_setting(WIPE_PW2_HASH_KEY, "")
+    pw_salt = get_setting(WIPE_PW2_SALT_KEY, "")
+    if not pw_hash:
+        return False
+    return check_password(candidate, pw_hash, pw_salt)
+
+
+def set_wipe_pending(sender_hash):
+    set_setting(WIPE_PENDING_SENDER_KEY, sender_hash)
+    set_setting(WIPE_PENDING_SINCE_KEY, _now())
+
+
+def get_wipe_pending():
+    """Returns (sender_hash, since_iso) if a not-yet-expired pending wipe
+    exists, else (None, None). Backed by settings (not memory) so a bot
+    restart between message 1 and message 2 doesn't silently drop it —
+    the whole scenario this feature exists for is the server being under
+    duress, which is exactly when the bot might get restarted mid-flow."""
+    sender = get_setting(WIPE_PENDING_SENDER_KEY, "")
+    since_raw = get_setting(WIPE_PENDING_SINCE_KEY, "")
+    if not sender or not since_raw:
+        return None, None
+    try:
+        since_dt = datetime.strptime(since_raw, "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None, None
+    if _dt_now() - since_dt > timedelta(seconds=WIPE_PENDING_WINDOW_SECONDS):
+        return None, None
+    return sender, since_raw
+
+
+def clear_wipe_pending():
+    set_setting(WIPE_PENDING_SENDER_KEY, "")
+    set_setting(WIPE_PENDING_SINCE_KEY, "")
+
+
+# ─────────────────────────────────────────────
 # Login brute-force protection
 # ─────────────────────────────────────────────
 LOGIN_MAX_ATTEMPTS = 5
@@ -392,6 +482,8 @@ LIMIT_DEFAULTS = {
     "rl_lxmf_global_window":       300,
     "rl_lxmf_backup_count":        3,      # LXMF backup requests per window, per user
     "rl_lxmf_backup_window":       3600,
+    "rl_wipe_attempt_count":       3,      # WIPE command attempts per window, per sender (never sitewide — see wipe_attempt_rate_ok)
+    "rl_wipe_attempt_window":      1800,
     "rl_register_global_count":    10,     # registrations per window, sitewide
     "rl_register_global_window":   60,
     "rl_register_identity_count":  2,      # registrations per window, per identity
@@ -492,6 +584,38 @@ def lxmf_backup_rate_ok(user_id):
 
 def record_lxmf_backup_action(user_id):
     _record_action(f"user:{user_id}", "lxmf_backup")
+
+
+def wipe_attempt_rate_ok(sender_hash):
+    """Per-sender lockout for WIPE command attempts. Deliberately per-sender,
+    NEVER sitewide — a sitewide lockout would itself be a denial-of-service
+    against this emergency feature: anyone who merely suspects it exists
+    could lock out the real operator during an actual emergency by sending
+    three wrong guesses from any throwaway identity."""
+    return _rate_limit_ok(f"wipe:{sender_hash}", "wipe_attempt",
+                           get_limit("rl_wipe_attempt_count"), get_limit("rl_wipe_attempt_window"))
+
+
+def record_wipe_attempt(sender_hash, step, success):
+    """Logs every WIPE command attempt (never the guessed password) for the
+    admin early-warning panel, and counts it toward the per-sender lockout."""
+    _record_action(f"wipe:{sender_hash}", "wipe_attempt")
+    con = get_db()
+    con.execute(
+        "INSERT INTO wipe_attempts(sender_hash,step,success) VALUES(?,?,?)",
+        (sender_hash, step, 1 if success else 0)
+    )
+    con.commit()
+    con.close()
+
+
+def get_wipe_attempts(limit=50):
+    con = get_db()
+    rows = con.execute(
+        "SELECT * FROM wipe_attempts ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+    con.close()
+    return rows
 
 
 def vote_rate_ok(user_id):
@@ -1772,6 +1896,22 @@ def export_backup():
     return filename
 
 
+def get_articles_text_backup():
+    """Dump of every article with status published/pending/rejected (not
+    withdrawn), as a JSON string — used by the WIPE command's message-1
+    confirmation. Deliberately in-memory/text only, not written to
+    files_path: this backup exists purely so the operator has an off-site
+    copy in their own LXMF message history, not as another file on the
+    server that would itself need wiping later."""
+    con = get_db()
+    rows = con.execute(
+        "SELECT * FROM articles WHERE status IN ('published','pending','rejected') "
+        "ORDER BY created_at ASC"
+    ).fetchall()
+    con.close()
+    return json.dumps([dict(r) for r in rows], indent=2)
+
+
 def list_backup_files():
     os.makedirs(files_path, exist_ok=True)
     return sorted(
@@ -1830,6 +1970,110 @@ def import_backup(filename):
         return False, f"Import failed, nothing was changed: {e}"
     con.close()
     return True, f"Imported {total} rows across {len(BACKUP_TABLES)} tables."
+
+
+# Every table in the schema — unlike BACKUP_TABLES (which deliberately
+# excludes ephemeral/security state so a *restore* doesn't resurrect stale
+# sessions or lockouts), a wipe has to remove literally everything,
+# including sessions/login_failures/action_log/lxmf_submissions/
+# wipe_attempts and article_views — those are exactly the "connection
+# data" this feature exists to destroy.
+WIPE_ALL_TABLES = [
+    "users", "user_permissions", "groups", "user_groups", "categories",
+    "category_groups", "category_permissions", "tags", "articles",
+    "article_tags", "article_views", "comments", "comment_votes",
+    "editor_applications", "lists", "list_items", "sessions", "settings",
+    "login_failures", "action_log", "lxmf_submissions", "wipe_attempts",
+]
+
+
+def secure_delete_file(path):
+    """Best-effort secure delete: overwrite with zero bytes and fsync before
+    unlinking. Meaningfully better than a plain unlink on classic spinning-
+    disk filesystems, but NOT a forensic guarantee — SSDs and flash storage
+    with wear-leveling can retain the original physical cells no matter what
+    gets written afterward, since the drive's firmware silently remaps
+    writes elsewhere. Full-disk encryption is the only real defense against
+    that; this is defense in depth on top of it, not a substitute for it."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "r+b") as f:
+            f.write(b"\x00" * size)
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:
+        pass
+    try:
+        os.remove(path)
+    except Exception:
+        pass
+
+
+def perform_full_wipe(notice_text):
+    """Irreversibly destroys every row in every table and every file under
+    files_path, then recreates the bare minimum needed for the site to
+    still load: one system pseudo-account (empty pw_hash/pw_salt — can
+    never log in, same convention as LXMF_FALLBACK_USERNAME — so it does
+    NOT count as "an admin account" existing), one minimal category, and
+    one published breaking-news article containing notice_text. See
+    lxmf_bot.py for the two-password LXMF flow that leads here, and
+    admin/wipe_settings.mu for where the passwords are set/enabled.
+
+    Returns (ok, message)."""
+    notice_text = escape_micron((notice_text or "").strip())[:2000]
+
+    try:
+        os.makedirs(files_path, exist_ok=True)
+        for fname in os.listdir(files_path):
+            fpath = os.path.join(files_path, fname)
+            if os.path.isfile(fpath):
+                secure_delete_file(fpath)
+    except Exception as e:
+        return False, f"Could not clear files_path before wipe: {e}"
+
+    con = get_db()
+    try:
+        con.execute("PRAGMA secure_delete=ON")
+        con.execute("PRAGMA foreign_keys=OFF")
+        for table in WIPE_ALL_TABLES:
+            con.execute(f"DELETE FROM {table}")
+        con.commit()
+        con.execute("VACUUM")
+
+        con.execute(
+            "INSERT INTO users(username,pw_hash,pw_salt,display_name) VALUES(?,?,?,?)",
+            ("system", "", "", "")
+        )
+        system_uid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        con.execute(
+            "INSERT INTO categories(slug,name,description,icon,color,sort_order) VALUES(?,?,?,?,?,?)",
+            ("notice", "Notice", "", "!", "f55", 1)
+        )
+        cat_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        now = _now()
+        con.execute("""
+            INSERT INTO articles
+                (category_id,title,teaser,body,sources,author_mode,author_name,
+                 submitted_by,status,published_at,is_breaking,breaking_set_at,
+                 breaking_headline,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (
+            cat_id, "Node Wiped", "", notice_text, "", "self", "",
+            system_uid, "published", now, 1, now,
+            notice_text[:150], now
+        ))
+        con.commit()
+        return True, "Wipe complete."
+    except Exception as e:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        return False, f"Wipe failed partway through: {e}"
+    finally:
+        con.close()
 
 
 # ─────────────────────────────────────────────

@@ -18,6 +18,8 @@
 #   Submit for review:  Category/-/Title/-/Article text/-/Sources
 #   Publish directly:   Password/-/Category/-/Title/-/Article text/-/Sources
 #   Request a backup:   BACKUP
+#   Emergency wipe:      WIPE/-/<password 1>              (step 1)
+#                         WIPE/-/<password 2>/-/<notice>   (step 2, same sender, within 15 min)
 #
 # The publish password is set in the admin panel
 # (:/page/news/admin/lxmf_submissions.mu). Anyone who knows it can publish
@@ -28,8 +30,19 @@
 # an account (set in your profile) that's an admin or has the
 # can_manage_backup permission (admin/permissions.mu). The full backup is
 # sent back as plain text in the reply message.
+#
+# WIPE is a two-password, two-message, same-sender-bound emergency feature
+# that irreversibly destroys the entire database, every file, AND this
+# bot's own LXMF identity, then shuts the bot down. It requires both
+# passwords to be set AND the feature explicitly enabled in
+# admin/wipe_settings.mu — see that page and main.py's perform_full_wipe()
+# for the full design rationale. This is meant for exactly one scenario:
+# the node has been discovered in a repressive environment and the
+# operator needs to destroy evidence and user-connection data right now,
+# without web or shell access. Treat both passwords with the gravity that
+# implies.
 
-import sys, os, time, threading
+import sys, os, time, threading, shutil
 from queue import Queue
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -48,6 +61,9 @@ identity_path = os.path.join(lxmf_dir, "identity")
 reply_queue = Queue()
 message_router = None
 local_delivery_destination = None
+wipe_completed = False  # set True by handle_wipe_step2() on success; the
+                        # main loop checks it after sending that reply, to
+                        # destroy this bot's own identity and exit
 
 
 def load_or_create_identity():
@@ -97,11 +113,77 @@ def handle_backup_request(sender_hex):
     return f"Backup {filename}:\n\n{backup_json}"
 
 
+WIPE_PREFIX = "WIPE" + FIELD_SEP
+
+
+def handle_wipe_step1(pw1_candidate, sender_hex):
+    """Returns a reply string, or None if this shouldn't produce any
+    special response at all (feature disabled, or this sender is
+    currently locked out) — the caller falls through to normal message
+    handling in that case, so nothing about the wipe feature's existence
+    or lockout state leaks to a sender who hasn't already proven they
+    know password 1."""
+    if not m.wipe_is_enabled():
+        return None
+    if not m.wipe_attempt_rate_ok(sender_hex):
+        return None
+    if not m.verify_wipe_password1(pw1_candidate):
+        m.record_wipe_attempt(sender_hex, 1, False)
+        return "Incorrect. This attempt has been logged."
+    m.record_wipe_attempt(sender_hex, 1, True)
+    m.set_wipe_pending(sender_hex)
+    backup_text = m.get_articles_text_backup()
+    return (
+        "Password 1 accepted. Below is a backup of every published, "
+        "pending, and rejected article — save this message now, it will "
+        "not be recoverable after the wipe.\n\n"
+        f"{backup_text}\n\n"
+        "To proceed with the FULL, IRREVERSIBLE wipe, reply from this "
+        f"same address within 15 minutes with:\nWIPE{FIELD_SEP}"
+        f"<password 2>{FIELD_SEP}<notice text>\n"
+        "Anything else, or doing nothing, cancels the request."
+    )
+
+
+def handle_wipe_step2(pw2_candidate, notice_text, sender_hex):
+    """Only ever called when a pending step-1 request from this exact
+    sender already exists (checked by the caller) — see the module-level
+    docstring and main.py's perform_full_wipe() for what this does."""
+    if not m.wipe_attempt_rate_ok(sender_hex):
+        return None
+    if not m.verify_wipe_password2(pw2_candidate):
+        m.record_wipe_attempt(sender_hex, 2, False)
+        return "Incorrect. This attempt has been logged. The pending request is still active."
+    m.record_wipe_attempt(sender_hex, 2, True)
+    m.clear_wipe_pending()
+    ok, msg = m.perform_full_wipe(notice_text)
+    if ok:
+        global wipe_completed
+        wipe_completed = True
+        return ("Wipe complete. All data has been permanently destroyed. "
+                "This bot is now shutting down and will not respond to "
+                "further messages at this address.")
+    return f"Wipe FAILED partway through: {msg} — data may be partially deleted, check the server directly."
+
+
 def process_message(content, sender_hash):
     """Parses and applies one incoming message. Returns the reply text.
     sender_hash: raw bytes, as delivered on the LXMessage."""
     sender_hex = RNS.hexrep(sender_hash, delimit=False)
     content = (content or "").strip()
+
+    if content.startswith(WIPE_PREFIX):
+        rest = content[len(WIPE_PREFIX):]
+        pending_sender, _ = m.get_wipe_pending()
+        step2_parts = rest.split(FIELD_SEP, maxsplit=1) if pending_sender == sender_hex else None
+        if step2_parts and len(step2_parts) == 2:
+            reply = handle_wipe_step2(step2_parts[0].strip(), step2_parts[1], sender_hex)
+        else:
+            reply = handle_wipe_step1(rest.strip(), sender_hex)
+        if reply is not None:
+            return reply
+        # WIPE prefix present but the feature is disabled or this sender is
+        # locked out — fall through silently, no special response at all.
 
     if content.upper() == "BACKUP":
         return handle_backup_request(sender_hex)
@@ -231,6 +313,25 @@ def announce_loop():
         time.sleep(ANNOUNCE_INTERVAL)
 
 
+def destroy_own_identity_and_exit():
+    """Called once, right after the final wipe-confirmation reply has been
+    handed to the router — destroys this bot's own LXMF identity (per
+    explicit request: full break, no link to the pre-wipe address survives)
+    and exits. Must be run manually afterwards; on next start
+    load_or_create_identity() will generate a brand new, unannounced one."""
+    RNS.log("nomadNews: wipe complete — destroying local LXMF identity and exiting", RNS.LOG_INFO)
+    try:
+        if os.path.isfile(identity_path):
+            m.secure_delete_file(identity_path)
+    except Exception:
+        pass
+    try:
+        shutil.rmtree(lxmf_dir, ignore_errors=True)
+    except Exception:
+        pass
+    os._exit(0)
+
+
 def main():
     global message_router, local_delivery_destination
 
@@ -250,6 +351,8 @@ def main():
     print(f"Submit for review:  Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources")
     print(f"Publish directly:   Password{FIELD_SEP}Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources")
     print("Request a backup:   BACKUP  (requires admin or can_manage_backup permission)")
+    if m.wipe_is_enabled():
+        print("Emergency wipe:     ENABLED — see admin/wipe_settings.mu")
     print("Press Ctrl+C to stop.")
 
     threading.Thread(target=announce_loop, daemon=True).start()
@@ -262,6 +365,11 @@ def main():
                     send_reply(sender_hash, text)
                 except Exception as e:
                     RNS.log(f"nomadNews: failed to send reply: {e}", RNS.LOG_ERROR)
+                if wipe_completed:
+                    # brief pause so the outbound send actually leaves before
+                    # the identity it was sent from gets torn down
+                    time.sleep(3)
+                    destroy_own_identity_and_exit()
             time.sleep(2)
     except KeyboardInterrupt:
         print("\nStopping.")
