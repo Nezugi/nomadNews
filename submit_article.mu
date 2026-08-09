@@ -10,6 +10,12 @@ user  = m.require_login(token)
 m.print_header()
 print(m.nav_bar(user, token))
 
+if m.mirror_is_enabled():
+    print()
+    m.error("This is a read-only mirror. Article submission is disabled here.")
+    m.print_footer()
+    sys.exit()
+
 lxmf_bot_address = m.get_setting("lxmf_bot_address", "")
 
 def print_lxmf_hint():

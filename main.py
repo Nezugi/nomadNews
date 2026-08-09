@@ -265,6 +265,13 @@ def init_db():
     _migrate_column(c, "user_permissions", "can_edit_about", "INTEGER DEFAULT 0")
     _migrate_column(c, "user_permissions", "can_manage_backup", "INTEGER DEFAULT 0")
     _migrate_column(c, "articles", "breaking_headline", "TEXT DEFAULT ''")
+    # Mirror mode: mirrored comments have no real local account to attribute
+    # to, so — same as articles' author_mode='other'/author_name — a plain
+    # display-name text field stands in. score is precomputed by the origin
+    # (SUM of its own comment_votes) and carried over as-is; NULL here means
+    # "not mirrored, compute live from comment_votes" (see get_comment_score()).
+    _migrate_column(c, "comments", "author_name", "TEXT DEFAULT ''")
+    _migrate_column(c, "comments", "score", "INTEGER DEFAULT NULL")
     con.commit()
 
     con.close()
@@ -419,6 +426,260 @@ def clear_wipe_pending():
 
 
 # ─────────────────────────────────────────────
+# Mirror mode (see lxmf_bot.py — LXMF-only, MIRROR_EXPORT/MIRROR_DATA)
+# ─────────────────────────────────────────────
+# A node can be both an origin (letting other nodes mirror it) and a mirror
+# (pulling content from another node) at the same time — the two roles are
+# independent settings and independently switched on/off.
+MIRROR_EXPORT_PW_HASH_KEY   = "mirror_export_pw_hash"
+MIRROR_EXPORT_PW_SALT_KEY   = "mirror_export_pw_salt"
+MIRROR_EXPORT_ENABLED_KEY   = "mirror_export_enabled"
+
+MIRROR_ENABLED_KEY          = "mirror_enabled"
+MIRROR_ORIGIN_ADDRESS_KEY   = "mirror_origin_address"
+MIRROR_ORIGIN_PW_KEY        = "mirror_origin_pw"
+MIRROR_ORIGIN_SITE_NAME_KEY = "mirror_origin_site_name"
+MIRROR_SYNC_INTERVAL_KEY    = "mirror_sync_interval_minutes"
+MIRROR_LAST_SYNC_AT_KEY     = "mirror_last_sync_at"
+MIRROR_LAST_ATTEMPT_AT_KEY  = "mirror_last_attempt_at"
+MIRROR_SYNC_INTERVAL_DEFAULT_MINUTES = 60
+MIRROR_SYNC_INTERVAL_FLOOR_MINUTES   = 5   # admin fat-fingering "0" shouldn't hammer the origin
+
+
+def set_mirror_export_password(password):
+    h, salt = hash_password(password)
+    set_setting(MIRROR_EXPORT_PW_HASH_KEY, h)
+    set_setting(MIRROR_EXPORT_PW_SALT_KEY, salt)
+
+
+def mirror_export_password_is_set():
+    return bool(get_setting(MIRROR_EXPORT_PW_HASH_KEY, ""))
+
+
+def verify_mirror_export_password(candidate):
+    pw_hash = get_setting(MIRROR_EXPORT_PW_HASH_KEY, "")
+    pw_salt = get_setting(MIRROR_EXPORT_PW_SALT_KEY, "")
+    if not pw_hash:
+        return False
+    return check_password(candidate, pw_hash, pw_salt)
+
+
+def mirror_export_is_enabled():
+    return mirror_export_password_is_set() and get_setting(MIRROR_EXPORT_ENABLED_KEY, "0") == "1"
+
+
+def set_mirror_export_enabled(enabled):
+    set_setting(MIRROR_EXPORT_ENABLED_KEY, "1" if enabled else "0")
+
+
+def mirror_is_enabled():
+    return (get_setting(MIRROR_ENABLED_KEY, "0") == "1"
+            and bool(get_setting(MIRROR_ORIGIN_ADDRESS_KEY, ""))
+            and bool(get_setting(MIRROR_ORIGIN_PW_KEY, "")))
+
+
+def set_mirror_config(origin_address, origin_pw, interval_minutes):
+    set_setting(MIRROR_ORIGIN_ADDRESS_KEY, origin_address.strip().lower())
+    set_setting(MIRROR_ORIGIN_PW_KEY, origin_pw)
+    set_setting(MIRROR_SYNC_INTERVAL_KEY, str(interval_minutes))
+
+
+def set_mirror_enabled(enabled):
+    set_setting(MIRROR_ENABLED_KEY, "1" if enabled else "0")
+
+
+def mirror_sync_interval_seconds():
+    try:
+        minutes = int(get_setting(MIRROR_SYNC_INTERVAL_KEY, ""))
+    except (ValueError, TypeError):
+        minutes = MIRROR_SYNC_INTERVAL_DEFAULT_MINUTES
+    return max(minutes, MIRROR_SYNC_INTERVAL_FLOOR_MINUTES) * 60
+
+
+MIRROR_CONTENT_USERNAME = "mirror-content"
+
+
+def get_or_create_mirror_content_user():
+    """Shared, non-loginable pseudo-account (empty pw_hash/pw_salt, same
+    convention as LXMF_FALLBACK_USERNAME / the WIPE 'system' user) that every
+    mirrored article/comment's FK points to. Never used for display —
+    author_mode='other'/author_name (articles) and comments.author_name
+    always take priority, see author_display()/comment_author_display()."""
+    con = get_db()
+    row = con.execute("SELECT id FROM users WHERE username=?", (MIRROR_CONTENT_USERNAME,)).fetchone()
+    if row:
+        con.close()
+        return row["id"]
+    con.execute(
+        "INSERT INTO users(username,pw_hash,pw_salt,display_name) VALUES(?,?,?,?)",
+        (MIRROR_CONTENT_USERNAME, "", "", "Mirrored Content")
+    )
+    uid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+    con.commit()
+    con.close()
+    return uid
+
+
+# Tables that a mirror sync fully replaces every cycle — deliberately just
+# the content tables, never users/settings/sessions/etc. Delete order is
+# reversed() of this (children before parents); insert order is this list.
+MIRROR_CONTENT_TABLES = ["categories", "tags", "articles", "article_tags", "comments"]
+
+
+def get_mirror_export_data():
+    """Origin role: builds the JSON payload sent in reply to a MIRROR_EXPORT
+    request. Only visibility='public' categories and their status='published'
+    articles are included — restricted (group-gated) categories are never
+    exported, since a mirror has no logins/groups to keep them non-public
+    with. Authors are denormalized to plain display-name text (the mirror
+    has no matching real accounts); internal review/edit FKs are dropped."""
+    con = get_db()
+    categories = [dict(r) for r in con.execute(
+        "SELECT * FROM categories WHERE visibility='public'"
+    ).fetchall()]
+    cat_ids = [c["id"] for c in categories]
+
+    articles = []
+    if cat_ids:
+        placeholders = ",".join("?" * len(cat_ids))
+        articles = [dict(r) for r in con.execute(
+            f"SELECT * FROM articles WHERE status='published' AND category_id IN ({placeholders})",
+            cat_ids
+        ).fetchall()]
+
+    for a in articles:
+        if not (a["author_mode"] == "other" and a["author_name"]):
+            submitter = con.execute(
+                "SELECT username, editor_title FROM users WHERE id=?", (a["submitted_by"],)
+            ).fetchone()
+            a["author_name"] = (submitter["editor_title"] or submitter["username"]) if submitter else "Unknown"
+        a["author_mode"] = "other"
+        a["submitted_by"] = None    # filled in with the mirror pseudo user on apply
+        a["reviewed_by"] = None
+        a["edited_by"] = None
+        a["withdrawn_by"] = None
+
+    article_ids = [a["id"] for a in articles]
+    tags, article_tags = [], []
+    if article_ids:
+        placeholders = ",".join("?" * len(article_ids))
+        article_tags = [dict(r) for r in con.execute(
+            f"SELECT * FROM article_tags WHERE article_id IN ({placeholders})", article_ids
+        ).fetchall()]
+        tag_ids = sorted({t["tag_id"] for t in article_tags})
+        if tag_ids:
+            tplaceholders = ",".join("?" * len(tag_ids))
+            tags = [dict(r) for r in con.execute(
+                f"SELECT * FROM tags WHERE id IN ({tplaceholders})", tag_ids
+            ).fetchall()]
+
+    comments = []
+    if article_ids:
+        placeholders = ",".join("?" * len(article_ids))
+        rows = con.execute(
+            f"SELECT * FROM comments WHERE article_id IN ({placeholders}) AND is_deleted=0",
+            article_ids
+        ).fetchall()
+        retained_ids = {r["id"] for r in rows}
+        for r in rows:
+            c = dict(r)
+            if not c["author_name"]:
+                author = con.execute(
+                    "SELECT username, editor_title FROM users WHERE id=?", (c["user_id"],)
+                ).fetchone()
+                c["author_name"] = (author["editor_title"] or author["username"]) if author else "Unknown"
+            c["user_id"] = None
+            c["score"] = get_comment_score(c["id"])
+            # A reply whose parent was deleted (and so excluded above) is
+            # promoted to top-level instead of carrying a dangling parent_id.
+            if c["parent_id"] not in retained_ids:
+                c["parent_id"] = None
+            comments.append(c)
+
+    con.close()
+    return {
+        "origin_site_name": site_name,
+        "generated_at": _now(),
+        "categories": categories,
+        "tags": tags,
+        "articles": articles,
+        "article_tags": article_tags,
+        "comments": comments,
+    }
+
+
+def apply_mirror_sync_data(payload):
+    """Mirror role: full-replace of MIRROR_CONTENT_TABLES from a
+    MIRROR_EXPORT payload, inside one transaction — same pattern as
+    import_backup(), scoped to content tables and re-attributing every
+    author to the shared mirror-content pseudo user. Returns (ok, message)."""
+    con = get_db()
+    try:
+        mirror_uid = get_or_create_mirror_content_user()
+        con.execute("PRAGMA foreign_keys=OFF")
+        for table in reversed(MIRROR_CONTENT_TABLES):
+            con.execute(f"DELETE FROM {table}")
+
+        def _insert(table, rows, overrides=None):
+            for row in rows:
+                row = dict(row)
+                if overrides:
+                    row.update(overrides)
+                cols = list(row.keys())
+                con.execute(
+                    f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                    [row[c] for c in cols]
+                )
+
+        _insert("categories", payload.get("categories", []))
+        _insert("tags", payload.get("tags", []))
+        _insert("articles", payload.get("articles", []), {"submitted_by": mirror_uid})
+        _insert("article_tags", payload.get("article_tags", []))
+        _insert("comments", payload.get("comments", []), {"user_id": mirror_uid})
+
+        con.commit()
+    except Exception as e:
+        con.rollback()
+        con.close()
+        return False, f"Mirror sync failed, nothing was changed: {e}"
+    con.close()
+    set_setting(MIRROR_LAST_SYNC_AT_KEY, _now())
+    set_setting(MIRROR_ORIGIN_SITE_NAME_KEY, payload.get("origin_site_name", ""))
+    return True, (f"Synced {len(payload.get('articles', []))} articles, "
+                  f"{len(payload.get('comments', []))} comments.")
+
+
+def mirror_disable_and_keep():
+    set_mirror_enabled(False)
+
+
+def mirror_disable_and_reset():
+    """Turns mirror mode off AND wipes all mirrored content, reseeding the
+    default categories exactly like a brand-new install (same seed list as
+    init_db()'s first-run block) — the operator explicitly chose 'start
+    fresh' over 'keep the last mirrored snapshot'."""
+    set_mirror_enabled(False)
+    con = get_db()
+    try:
+        con.execute("PRAGMA foreign_keys=OFF")
+        for table in reversed(MIRROR_CONTENT_TABLES):
+            con.execute(f"DELETE FROM {table}")
+        con.executemany(
+            "INSERT INTO categories (slug,name,icon,color,sort_order) VALUES (?,?,?,?,?)",
+            [
+                ("lokal",        "Lokal",        "@", "4af", 1),
+                ("politik",      "Politik",      "#", "ca4", 2),
+                ("technik",      "Technik",      "~", "4be", 3),
+                ("gemeinschaft", "Gemeinschaft", "+", "1a6", 4),
+                ("diverses",     "Diverses",     "*", "777", 5),
+            ]
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+# ─────────────────────────────────────────────
 # Login brute-force protection
 # ─────────────────────────────────────────────
 LOGIN_MAX_ATTEMPTS = 5
@@ -484,6 +745,8 @@ LIMIT_DEFAULTS = {
     "rl_lxmf_backup_window":       3600,
     "rl_wipe_attempt_count":       3,      # WIPE command attempts per window, per sender (never sitewide — see wipe_attempt_rate_ok)
     "rl_wipe_attempt_window":      1800,
+    "rl_mirror_export_count":      10,     # MIRROR_EXPORT requests per window, per sender
+    "rl_mirror_export_window":     3600,
     "rl_register_global_count":    10,     # registrations per window, sitewide
     "rl_register_global_window":   60,
     "rl_register_identity_count":  2,      # registrations per window, per identity
@@ -616,6 +879,15 @@ def get_wipe_attempts(limit=50):
     ).fetchall()
     con.close()
     return rows
+
+
+def mirror_export_rate_ok(sender_hash):
+    return _rate_limit_ok(f"mirrorexport:{sender_hash}", "mirror_export",
+                           get_limit("rl_mirror_export_count"), get_limit("rl_mirror_export_window"))
+
+
+def record_mirror_export_action(sender_hash):
+    _record_action(f"mirrorexport:{sender_hash}", "mirror_export")
 
 
 def vote_rate_ok(user_id):
@@ -1677,11 +1949,25 @@ def get_comments_for_article(article_id):
 
 def get_comment_score(comment_id):
     con = get_db()
+    row = con.execute("SELECT score FROM comments WHERE id=?", (comment_id,)).fetchone()
+    if row and row["score"] is not None:
+        con.close()
+        return row["score"]
     row = con.execute(
         "SELECT COALESCE(SUM(value),0) as s FROM comment_votes WHERE comment_id=?", (comment_id,)
     ).fetchone()
     con.close()
     return row["s"]
+
+
+def comment_author_display(comment):
+    """Mirrored comments carry a denormalized author_name (no real local
+    account to look up); everything else falls back to the normal
+    username/editor_title lookup, same as author_display() for articles."""
+    if comment["author_name"]:
+        return comment["author_name"]
+    u = get_user_by_id(comment["user_id"])
+    return u["editor_title"] if (u and u["editor_title"]) else (u["username"] if u else "?")
 
 
 def get_user_vote(comment_id, user_id):
@@ -2114,12 +2400,29 @@ def escape_micron(text):
     return text.replace("`", "'")
 
 
+def mirror_banner():
+    """Shown at the top of every page (via nav_bar()) while this site is
+    configured as a mirror — makes it unmistakable to any visitor that
+    they're looking at a read-only copy, not the original."""
+    origin = get_setting(MIRROR_ORIGIN_ADDRESS_KEY, "")
+    origin_name = get_setting(MIRROR_ORIGIN_SITE_NAME_KEY, "") or "another nomadNews site"
+    last_sync = get_setting(MIRROR_LAST_SYNC_AT_KEY, "")
+    last_sync_s = fmt_time(last_sync) if last_sync else "never yet"
+    lines = [f"`Ff55MIRROR`f — read-only copy of `!{origin_name}`! ({lxmf_link(origin)})"]
+    lines.append(f"`F777Last synced: {last_sync_s}`f")
+    lines.append("-")
+    return "\n".join(lines)
+
+
 def nav_bar(user, token="", back_url=None):
     # Line 1: always visible, regardless of login state.
     # Line 2: only rendered when logged in — everything that only becomes
     # available after login lives here, so the always-available links don't
     # shift around depending on whether you're signed in.
+    is_mirror = mirror_is_enabled()
     lines = []
+    if is_mirror:
+        lines.append(mirror_banner())
     lines.append("-")
 
     line1 = []
@@ -2129,9 +2432,14 @@ def nav_bar(user, token="", back_url=None):
     line1.append(f"`[Search`{page_path}/search.mu`session={token}]")
     line1.append(f"`[Editors`{page_path}/editors.mu`session={token}]")
     line1.append(f"`[About`{page_path}/about.mu`session={token}]")
-    if not user:
+    if not user and not is_mirror:
         line1.append(f"`[Login`{page_path}/login.mu]")
         line1.append(f"`[Register`{page_path}/register.mu]")
+    elif not user:
+        # Mirror mode: login stays reachable (an existing admin still needs
+        # it — see login.mu), but it's not advertised to ordinary visitors
+        # since there's nothing for a regular account to do here.
+        line1.append(f"`[Admin Login`{page_path}/login.mu]")
     if back_url:
         line1.append(f"`[<- Back`{back_url}]")
     line1.append(f"`Fca4`[← Node Home`{node_homepage}]`f")
@@ -2139,13 +2447,13 @@ def nav_bar(user, token="", back_url=None):
 
     if user:
         line2 = []
-        if is_editor_anywhere(user):
+        if is_editor_anywhere(user) and not is_mirror:
             line2.append(f"`[Write`{page_path}/write_article.mu`session={token}]")
-        if can_submit_article(user):
+        if can_submit_article(user) and not is_mirror:
             line2.append(f"`[Submit Article`{page_path}/submit_article.mu`session={token}]")
-        if is_editor_anywhere(user):
+        if is_editor_anywhere(user) and not is_mirror:
             line2.append(f"`[Review Queue`{page_path}/review_queue.mu`session={token}]")
-        if can_moderate_anywhere(user):
+        if can_moderate_anywhere(user) and not is_mirror:
             line2.append(f"`[Moderate Comments`{page_path}/moderate_comments.mu`session={token}]")
         line2.append(f"`[My Lists`{page_path}/my_lists.mu`session={token}]")
         line2.append(f"`[Profile`{page_path}/profile.mu`uid={user['id']}|session={token}]")

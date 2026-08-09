@@ -67,6 +67,11 @@ if login_error:
     m.error(login_error)
     print()
 
+if m.mirror_is_enabled():
+    m.notice("This is a read-only mirror. Regular accounts have no special "
+              "access here — this login exists only for the site's admin.")
+    print()
+
 print(">>Password Login")
 print("Username`B333`<32|username`>`b")
 print("Password`B333`<!32|password`>`b")

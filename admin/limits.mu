@@ -43,6 +43,10 @@ GROUPS = [
         ("rl_wipe_attempt_count",  "rl_wipe_attempt_count",  "Max WIPE attempts per sender, per window", ""),
         ("rl_wipe_attempt_window", "rl_wipe_attempt_window", "Window length", "seconds"),
     ]),
+    ("Mirror Export Requests (per sender)", [
+        ("rl_mirror_export_count",  "rl_mirror_export_count",  "Max MIRROR_EXPORT requests per sender, per window", ""),
+        ("rl_mirror_export_window", "rl_mirror_export_window", "Window length", "seconds"),
+    ]),
     ("Registration", [
         ("rl_register_global_count",    "rl_register_global_count",    "Max registrations sitewide, per window", ""),
         ("rl_register_global_window",   "rl_register_global_window",   "Sitewide window length", "seconds"),

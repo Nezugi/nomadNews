@@ -6,6 +6,13 @@ import main as m
 print("#!c=0")
 token = os.environ.get("var_session", "")
 
+if m.mirror_is_enabled():
+    m.print_header()
+    m.error("Registration is disabled on this read-only mirror.")
+    print(m.nav_bar(None))
+    m.print_footer()
+    exit()
+
 if m.get_session_user(token):
     m.print_header()
     m.notice("Already logged in.")

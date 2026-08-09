@@ -156,12 +156,17 @@ if user and m.can_create_list(user):
     print()
 
 # ─── Comments ─────────────────────────────────────────────────────────────────
+# All comment/vote actions are disabled on a mirror, regardless of who's
+# logged in (even the admin): a mirror's comments table gets fully
+# replaced on every sync, so anything created locally would just silently
+# vanish at the next sync — this blocks it server-side, not just in the UI.
+mirror_active = m.mirror_is_enabled()
 action = os.environ.get("var_action", "")
 posted_comment = False
 
 rate_limited = ""
 
-if action == "vote" and user and m.can_vote(user):
+if action == "vote" and user and m.can_vote(user) and not mirror_active:
     if not m.vote_rate_ok(user["id"]):
         rate_limited = "You're voting too fast. Please slow down."
     elif m.votes_at_capacity():
@@ -173,13 +178,13 @@ if action == "vote" and user and m.can_vote(user):
             m.vote_comment(cid, user["id"], value)
             m.record_vote_action(user["id"])
 
-if action == "delete_comment" and user:
+if action == "delete_comment" and user and not mirror_active:
     cid = m.safe_int(os.environ.get("var_cid", "0"))
     target = m.get_comment(cid)
     if target and (target["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
         m.delete_comment(cid)
 
-if action == "comment" and user and m.can_comment(user):
+if action == "comment" and user and m.can_comment(user) and not mirror_active:
     if not m.comment_rate_ok(user["id"]):
         rate_limited = "You're commenting too fast. Please wait a bit before posting again."
     elif m.comments_at_capacity():
@@ -216,13 +221,12 @@ def render_comment(cid, depth):
         print(f"{indent}`F777[deleted]`f")
         print()
     else:
-        author = m.get_user_by_id(c["user_id"])
-        aname = author["username"] if author else "?"
+        aname = m.comment_author_display(c)
         score = m.get_comment_score(cid)
         print(f"{indent}`!{aname}`!  `F777{m.fmt_time(c['created_at'])}`f")
         for line in c["body"].split("\n"):
             print(f"{indent}{line}")
-        if user and m.can_vote(user):
+        if user and m.can_vote(user) and not mirror_active:
             my_vote = m.get_user_vote(cid, user["id"])
             # Color wraps the whole link from *outside* its `[label`url]
             # brackets, never inside the label itself — a color escape nested
@@ -239,9 +243,9 @@ def render_comment(cid, depth):
             print(f"{indent}{up_link}  {score}  {down_link}", end="")
         else:
             print(f"{indent}score: {score}", end="")
-        if user and m.can_comment(user):
+        if user and m.can_comment(user) and not mirror_active:
             print(f"  `[Reply`{m.page_path}/article.mu`id={aid}|reply={cid}|session={token}]", end="")
-        if user and (c["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
+        if user and not mirror_active and (c["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
             print(f"  `[Delete`{m.page_path}/article.mu`id={aid}|action=delete_comment|cid={cid}|session={token}]", end="")
         print()
         print()
@@ -256,7 +260,9 @@ if not top_level:
 for cid in top_level:
     render_comment(cid, 0)
 
-if reply_id and reply_id in by_id:
+if mirror_active:
+    print("`F777This is a read-only mirror — commenting is disabled here.`f")
+elif reply_id and reply_id in by_id:
     print(">>Reply")
     print(f"`[Cancel`{m.page_path}/article.mu`id={aid}|session={token}]")
 elif not user:
@@ -266,7 +272,7 @@ elif not m.can_comment(user):
 else:
     print(">>Post a Comment")
 
-if user and m.can_comment(user):
+if user and m.can_comment(user) and not mirror_active:
     print("`B333`<60|body`>`b")
     if reply_id and reply_id in by_id:
         print(f"`[Submit Reply`{m.page_path}/article.mu`*|id={aid}|action=comment|reply={reply_id}|session={token}]")

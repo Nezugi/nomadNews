@@ -7,10 +7,16 @@ print("#!c=0")
 token = os.environ.get("var_session", "")
 user  = m.require_login(token)
 
-writable_cats = [c for c in m.get_categories() if m.can_write(user, c["id"])]
-
 m.print_header()
 print(m.nav_bar(user, token))
+
+if m.mirror_is_enabled():
+    print()
+    m.error("This is a read-only mirror. Writing articles is disabled here.")
+    m.print_footer()
+    sys.exit()
+
+writable_cats = [c for c in m.get_categories() if m.can_write(user, c["id"])]
 
 if not writable_cats:
     print()

@@ -20,6 +20,7 @@
 #   Request a backup:   BACKUP
 #   Emergency wipe:      WIPE/-/<password 1>              (step 1)
 #                         WIPE/-/<password 2>/-/<notice>   (step 2, same sender, within 15 min)
+#   Mirror export:       MIRROR_EXPORT/-/<password>        (see below)
 #
 # The publish password is set in the admin panel
 # (:/page/news/admin/lxmf_submissions.mu). Anyone who knows it can publish
@@ -41,8 +42,19 @@
 # operator needs to destroy evidence and user-connection data right now,
 # without web or shell access. Treat both passwords with the gravity that
 # implies.
+#
+# Mirror mode (admin/mirror_settings.mu) lets one nomadNews site be a
+# read-only copy of another. Two independent roles, either or both can be
+# active on the same node:
+#   - Origin role: replies to MIRROR_EXPORT/-/<password> with only public,
+#     published content (see main.py's get_mirror_export_data()).
+#   - Mirror role: a background thread periodically sends MIRROR_EXPORT to
+#     a configured origin address; the reply (prefixed MIRROR_DATA/-/) is
+#     recognized by sender address + prefix and applied directly — no
+#     further reply is sent for it, to avoid a ping-pong loop between the
+#     two bots.
 
-import sys, os, time, threading, shutil
+import sys, os, time, json, threading, shutil
 from queue import Queue
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -113,6 +125,43 @@ def handle_backup_request(sender_hex):
     return f"Backup {filename}:\n\n{backup_json}"
 
 
+MIRROR_EXPORT_PREFIX = "MIRROR_EXPORT" + FIELD_SEP
+MIRROR_DATA_PREFIX = "MIRROR_DATA" + FIELD_SEP
+
+
+def handle_mirror_export_request(pw_candidate, sender_hex):
+    """Origin role: replies to MIRROR_EXPORT/-/<password> with only public,
+    published content, as a MIRROR_DATA/-/<json> message. No password set
+    or feature disabled -> silently no special reply (falls through to
+    normal message handling), same "don't leak that this exists" posture
+    as handle_wipe_step1()."""
+    if not m.mirror_export_is_enabled():
+        return None
+    if not m.mirror_export_rate_ok(sender_hex):
+        return "Too many mirror export requests right now. Please try again later."
+    if not m.verify_mirror_export_password(pw_candidate):
+        return "Incorrect mirror export password."
+    m.record_mirror_export_action(sender_hex)
+    data = m.get_mirror_export_data()
+    return MIRROR_DATA_PREFIX + json.dumps(data)
+
+
+def handle_mirror_sync_payload(payload_text):
+    """Mirror role: applies an inbound MIRROR_DATA payload. Returns nothing
+    to send back — the caller treats a return of None from this branch as
+    "no reply", so the two bots don't ping-pong each other."""
+    try:
+        payload = json.loads(payload_text)
+    except Exception as e:
+        RNS.log(f"nomadNews: mirror sync payload was not valid JSON: {e}", RNS.LOG_ERROR)
+        return
+    ok, msg = m.apply_mirror_sync_data(payload)
+    if ok:
+        RNS.log(f"nomadNews: mirror sync applied — {msg}", RNS.LOG_INFO)
+    else:
+        RNS.log(f"nomadNews: mirror sync FAILED — {msg}", RNS.LOG_ERROR)
+
+
 WIPE_PREFIX = "WIPE" + FIELD_SEP
 
 
@@ -167,10 +216,23 @@ def handle_wipe_step2(pw2_candidate, notice_text, sender_hex):
 
 
 def process_message(content, sender_hash):
-    """Parses and applies one incoming message. Returns the reply text.
+    """Parses and applies one incoming message. Returns the reply text, or
+    None if no reply should be sent at all (used only for inbound mirror
+    sync payloads, to avoid a ping-pong loop between two bots).
     sender_hash: raw bytes, as delivered on the LXMessage."""
     sender_hex = RNS.hexrep(sender_hash, delimit=False)
     content = (content or "").strip()
+
+    # Inbound mirror sync data: only ever recognized when this site is
+    # actively mirroring AND the sender is the exact configured origin
+    # address — anyone else sending this prefix just falls through to
+    # normal handling below (mirror-role check is a precondition, not a
+    # generic command everyone can trigger a reaction from).
+    if (m.mirror_is_enabled()
+            and sender_hex == m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, "")
+            and content.startswith(MIRROR_DATA_PREFIX)):
+        handle_mirror_sync_payload(content[len(MIRROR_DATA_PREFIX):])
+        return None
 
     if content.startswith(WIPE_PREFIX):
         rest = content[len(WIPE_PREFIX):]
@@ -185,8 +247,21 @@ def process_message(content, sender_hash):
         # WIPE prefix present but the feature is disabled or this sender is
         # locked out — fall through silently, no special response at all.
 
+    if content.startswith(MIRROR_EXPORT_PREFIX):
+        pw_candidate = content[len(MIRROR_EXPORT_PREFIX):].strip()
+        reply = handle_mirror_export_request(pw_candidate, sender_hex)
+        if reply is not None:
+            return reply
+        # Export role disabled — fall through silently, same reasoning as WIPE.
+
     if content.upper() == "BACKUP":
         return handle_backup_request(sender_hex)
+
+    if m.mirror_is_enabled():
+        origin = m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, "")
+        return (f"This is a read-only mirror of {origin}. Submissions are "
+                "disabled here — anything sent here would be silently "
+                "discarded at the next sync anyway.")
 
     parts = content.split(FIELD_SEP, maxsplit=4)
 
@@ -288,7 +363,8 @@ def lxmf_delivery(message):
     except Exception as e:
         RNS.log(f"nomadNews: error processing message: {e}", RNS.LOG_ERROR)
         reply_text = "Sorry, something went wrong processing your submission."
-    reply_queue.put((sender_hash, reply_text))
+    if reply_text is not None:
+        reply_queue.put((sender_hash, reply_text))
 
 
 def send_reply(sender_hash, text):
@@ -306,11 +382,55 @@ def send_reply(sender_hash, text):
     message_router.handle_outbound(lxm)
 
 
+def send_to_address(dest_hex, text):
+    """Like send_reply(), but for a proactive outbound message (not a reply
+    to something just received) — used by mirror_sync_loop() to send the
+    MIRROR_EXPORT request to a configured origin address."""
+    try:
+        dest_hash = bytes.fromhex(dest_hex)
+    except ValueError:
+        RNS.log(f"nomadNews: mirror origin address is not valid hex: {dest_hex!r}", RNS.LOG_ERROR)
+        return
+    destination_identity = RNS.Identity.recall(dest_hash)
+    if destination_identity is None:
+        RNS.log("nomadNews: no known path to mirror origin yet, requesting one "
+                "(will retry on the next sync cycle)", RNS.LOG_WARNING)
+        RNS.Transport.request_path(dest_hash)
+        return
+    dest = RNS.Destination(destination_identity, RNS.Destination.OUT,
+                            RNS.Destination.SINGLE, "lxmf", "delivery")
+    lxm = LXMF.LXMessage(dest, local_delivery_destination, text, title="nomadNews",
+                          desired_method=LXMF.LXMessage.DIRECT)
+    lxm.try_propagation_on_fail = True
+    message_router.handle_outbound(lxm)
+
+
 def announce_loop():
     while True:
         local_delivery_destination.announce()
         RNS.log("nomadNews: announced LXMF destination", RNS.LOG_INFO)
         time.sleep(ANNOUNCE_INTERVAL)
+
+
+def mirror_sync_loop():
+    """Mirror role: periodically requests fresh content from the configured
+    origin. The reply is handled entirely by process_message()'s MIRROR_DATA
+    branch above — this loop only ever sends, never waits for or matches a
+    response, since LXMF is store-and-forward and delivery can be delayed
+    well past this loop's own sleep interval."""
+    while True:
+        if m.mirror_is_enabled():
+            origin = m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, "")
+            pw = m.get_setting(m.MIRROR_ORIGIN_PW_KEY, "")
+            try:
+                send_to_address(origin, MIRROR_EXPORT_PREFIX + pw)
+                m.set_setting(m.MIRROR_LAST_ATTEMPT_AT_KEY, m._now())
+                RNS.log(f"nomadNews: sent mirror sync request to {origin}", RNS.LOG_INFO)
+            except Exception as e:
+                RNS.log(f"nomadNews: mirror sync request failed: {e}", RNS.LOG_ERROR)
+            time.sleep(m.mirror_sync_interval_seconds())
+        else:
+            time.sleep(60)
 
 
 def destroy_own_identity_and_exit():
@@ -353,9 +473,14 @@ def main():
     print("Request a backup:   BACKUP  (requires admin or can_manage_backup permission)")
     if m.wipe_is_enabled():
         print("Emergency wipe:     ENABLED — see admin/wipe_settings.mu")
+    if m.mirror_export_is_enabled():
+        print("Mirror export:      ENABLED — other sites can mirror this one")
+    if m.mirror_is_enabled():
+        print(f"Mirror mode:        ENABLED — mirroring {m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, '')}")
     print("Press Ctrl+C to stop.")
 
     threading.Thread(target=announce_loop, daemon=True).start()
+    threading.Thread(target=mirror_sync_loop, daemon=True).start()
 
     try:
         while True:
