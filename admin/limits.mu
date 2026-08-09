@@ -47,6 +47,11 @@ GROUPS = [
         ("rl_mirror_export_count",  "rl_mirror_export_count",  "Max MIRROR_EXPORT requests per sender, per window", ""),
         ("rl_mirror_export_window", "rl_mirror_export_window", "Window length", "seconds"),
     ]),
+    ("Category Subscriptions", [
+        ("rl_subscribe_count",      "rl_subscribe_count",      "Max SUBSCRIBE/UNSUBSCRIBE per sender, per window", ""),
+        ("rl_subscribe_window",     "rl_subscribe_window",     "Window length", "seconds"),
+        ("max_total_subscriptions", "max_total_subscriptions", "Max total subscriptions sitewide (hard cap)", ""),
+    ]),
     ("Registration", [
         ("rl_register_global_count",    "rl_register_global_count",    "Max registrations sitewide, per window", ""),
         ("rl_register_global_window",   "rl_register_global_window",   "Sitewide window length", "seconds"),

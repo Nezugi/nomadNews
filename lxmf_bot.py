@@ -21,6 +21,10 @@
 #   Emergency wipe:      WIPE/-/<password 1>              (step 1)
 #                         WIPE/-/<password 2>/-/<notice>   (step 2, same sender, within 15 min)
 #   Mirror export:       MIRROR_EXPORT/-/<password>        (see below)
+#   Subscribe:           SUBSCRIBE/-/<category>
+#   Unsubscribe:         UNSUBSCRIBE/-/<category>  or  UNSUBSCRIBE (all)
+#   List subscriptions:  SUBSCRIPTIONS
+#   Command list:        HELP  (deliberately omits BACKUP/WIPE/MIRROR_EXPORT)
 #
 # The publish password is set in the admin panel
 # (:/page/news/admin/lxmf_submissions.mu). Anyone who knows it can publish
@@ -53,6 +57,16 @@
 #     recognized by sender address + prefix and applied directly — no
 #     further reply is sent for it, to avoid a ping-pong loop between the
 #     two bots.
+#
+# Category subscriptions work purely off the sender's LXMF address, no site
+# account needed. Only public categories are subscribable (see
+# main.py's subscribe_to_category() docstring). A background thread
+# (digest_loop(), admin/subscriptions.mu) checks once every 10 minutes
+# whether it's past the configured daily send hour and today's digest
+# hasn't gone out yet; if so, every subscriber with at least one new
+# article in their subscribed categories gets one combined message —
+# overview first, then each new article's full text. No new articles that
+# day means no message at all, for anyone.
 
 import sys, os, time, json, threading, shutil
 from queue import Queue
@@ -215,6 +229,68 @@ def handle_wipe_step2(pw2_candidate, notice_text, sender_hex):
     return f"Wipe FAILED partway through: {msg} — data may be partially deleted, check the server directly."
 
 
+SUBSCRIBE_PREFIX = "SUBSCRIBE" + FIELD_SEP
+UNSUBSCRIBE_PREFIX = "UNSUBSCRIBE" + FIELD_SEP
+
+# Fixed, hand-written text — deliberately NOT generated from the actual
+# command list, so BACKUP/WIPE/MIRROR_EXPORT can never accidentally end up
+# here. Those are privileged/dangerous commands; HELP is for what an
+# ordinary sender is meant to discover on their own.
+HELP_TEXT = (
+    "nomadNews LXMF commands:\n\n"
+    f"Submit an article for review:\n  Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources\n\n"
+    f"Publish directly (only if you have the publish password):\n"
+    f"  Password{FIELD_SEP}Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources\n\n"
+    f"Subscribe to a category (daily digest of new articles):\n  SUBSCRIBE{FIELD_SEP}<category>\n\n"
+    f"Unsubscribe from one category:\n  UNSUBSCRIBE{FIELD_SEP}<category>\n\n"
+    f"Unsubscribe from everything:\n  UNSUBSCRIBE\n\n"
+    f"List your current subscriptions:\n  SUBSCRIPTIONS\n\n"
+    f"Show this help text:\n  HELP"
+)
+
+
+def handle_subscribe(cat_text, sender_hex):
+    if not m.subscribe_rate_ok(sender_hex):
+        return "You're subscribing/unsubscribing too fast. Please wait a bit and try again."
+    category = m.find_category_by_text(cat_text)
+    if not category:
+        cats = ", ".join(c["name"] for c in m.get_categories() if c["visibility"] == "public")
+        return f"Unknown category '{cat_text}'. Available: {cats}"
+    if category["visibility"] != "public":
+        return f"'{category['name']}' is a restricted category and can't be subscribed to via LXMF."
+    if m.subscriptions_at_capacity():
+        return "Subscriptions are temporarily closed — the site has reached its configured limit."
+    m.subscribe_to_category(sender_hex, category["id"])
+    m.record_subscribe_action(sender_hex)
+    return f"Subscribed to '{category['name']}'. You'll get a daily digest whenever there's something new."
+
+
+def handle_unsubscribe(cat_text, sender_hex):
+    if not m.subscribe_rate_ok(sender_hex):
+        return "You're subscribing/unsubscribing too fast. Please wait a bit and try again."
+    if not cat_text:
+        count = m.unsubscribe_all(sender_hex)
+        m.record_subscribe_action(sender_hex)
+        if count:
+            return f"Unsubscribed from all {count} categor{'y' if count == 1 else 'ies'}."
+        return "You had no subscriptions."
+    category = m.find_category_by_text(cat_text)
+    if not category:
+        return f"Unknown category '{cat_text}'."
+    removed = m.unsubscribe_from_category(sender_hex, category["id"])
+    m.record_subscribe_action(sender_hex)
+    if removed:
+        return f"Unsubscribed from '{category['name']}'."
+    return f"You weren't subscribed to '{category['name']}'."
+
+
+def handle_subscriptions_list(sender_hex):
+    cats = m.get_subscriptions_for(sender_hex)
+    if not cats:
+        return "You have no active subscriptions."
+    return "Your subscriptions: " + ", ".join(c["name"] for c in cats)
+
+
 def process_message(content, sender_hash):
     """Parses and applies one incoming message. Returns the reply text, or
     None if no reply should be sent at all (used only for inbound mirror
@@ -256,6 +332,22 @@ def process_message(content, sender_hash):
 
     if content.upper() == "BACKUP":
         return handle_backup_request(sender_hex)
+
+    # Subscriptions/help work regardless of mirror mode — they never create
+    # local content that a mirror sync would silently overwrite.
+    if content.startswith(SUBSCRIBE_PREFIX):
+        return handle_subscribe(content[len(SUBSCRIBE_PREFIX):].strip(), sender_hex)
+
+    if content.upper() == "UNSUBSCRIBE":
+        return handle_unsubscribe("", sender_hex)
+    if content.startswith(UNSUBSCRIBE_PREFIX):
+        return handle_unsubscribe(content[len(UNSUBSCRIBE_PREFIX):].strip(), sender_hex)
+
+    if content.upper() == "SUBSCRIPTIONS":
+        return handle_subscriptions_list(sender_hex)
+
+    if content.upper() == "HELP":
+        return HELP_TEXT
 
     if m.mirror_is_enabled():
         origin = m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, "")
@@ -433,6 +525,59 @@ def mirror_sync_loop():
             time.sleep(60)
 
 
+DIGEST_POLL_INTERVAL = 600  # seconds between due-checks
+
+
+def _send_digest_to_all_subscribers():
+    since = m.get_digest_last_run_at()
+    sent = 0
+    for sender_hex in m.get_all_subscriber_hashes():
+        try:
+            text = m.build_digest_text(sender_hex, since)
+            if text:
+                send_to_address(sender_hex, text)
+                sent += 1
+        except Exception as e:
+            RNS.log(f"nomadNews: failed to send digest to {sender_hex}: {e}", RNS.LOG_ERROR)
+    m.set_digest_last_run_at(m._now())
+    m.set_digest_last_sent_date(m._today())
+    RNS.log(f"nomadNews: daily digest sent to {sent} subscriber(s)", RNS.LOG_INFO)
+
+
+def run_digest_if_due():
+    """One check-and-maybe-send tick, called by digest_loop() every
+    DIGEST_POLL_INTERVAL seconds. Kept as its own function (not inlined
+    into the loop) so it's directly testable without a real sleep loop."""
+    if m.digest_force_send_requested():
+        m.set_digest_force_send(False)
+        _send_digest_to_all_subscribers()
+        return
+
+    if not m.get_digest_last_run_at():
+        # First tick ever: establish the baseline without sending, so the
+        # first run doesn't dump the entire article history on every
+        # subscriber at once.
+        m.set_digest_last_run_at(m._now())
+        return
+
+    if m.get_digest_last_sent_date() == m._today():
+        return  # already sent today
+
+    if m._dt_now().hour < m.get_digest_send_hour():
+        return  # not yet time — same UTC clock the rest of the app uses
+
+    _send_digest_to_all_subscribers()
+
+
+def digest_loop():
+    while True:
+        try:
+            run_digest_if_due()
+        except Exception as e:
+            RNS.log(f"nomadNews: digest loop error: {e}", RNS.LOG_ERROR)
+        time.sleep(DIGEST_POLL_INTERVAL)
+
+
 def destroy_own_identity_and_exit():
     """Called once, right after the final wipe-confirmation reply has been
     handed to the router — destroys this bot's own LXMF identity (per
@@ -477,10 +622,13 @@ def main():
         print("Mirror export:      ENABLED — other sites can mirror this one")
     if m.mirror_is_enabled():
         print(f"Mirror mode:        ENABLED — mirroring {m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, '')}")
+    print(f"Subscriptions:      SUBSCRIBE{FIELD_SEP}<category>  ·  daily digest at "
+          f"{m.get_digest_send_hour():02d}:00 UTC  ·  HELP for the full command list")
     print("Press Ctrl+C to stop.")
 
     threading.Thread(target=announce_loop, daemon=True).start()
     threading.Thread(target=mirror_sync_loop, daemon=True).start()
+    threading.Thread(target=digest_loop, daemon=True).start()
 
     try:
         while True:

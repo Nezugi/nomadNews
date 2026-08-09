@@ -244,6 +244,14 @@ def init_db():
         success     INTEGER NOT NULL,
         created_at  TEXT    DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS category_subscriptions (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        sender_hash   TEXT    NOT NULL,
+        category_id   INTEGER NOT NULL REFERENCES categories(id),
+        subscribed_at TEXT    DEFAULT (datetime('now')),
+        UNIQUE(sender_hash, category_id)
+    );
     """)
 
     con.commit()
@@ -754,9 +762,12 @@ LIMIT_DEFAULTS = {
     "rl_view_count":                30,    # article views *counted* per window, per viewer
     "rl_view_window":               60,
     "rl_sitewide_views_per_min":    120,   # article view *requests* per minute, sitewide — the actual load guard
+    "rl_subscribe_count":          10,     # SUBSCRIBE/UNSUBSCRIBE commands per window, per sender
+    "rl_subscribe_window":         300,
     "max_total_comments":          50000,  # sitewide hard cap, new comments blocked once reached
     "max_total_votes":             200000,
     "max_total_users":             5000,   # sitewide hard cap, new registrations blocked once reached
+    "max_total_subscriptions":     20000,  # sitewide hard cap, new SUBSCRIBEs blocked once reached
 }
 
 
@@ -1507,6 +1518,187 @@ def find_category_by_text(text):
     return row
 
 
+# ─────────────────────────────────────────────
+# Category subscriptions & daily digest (see lxmf_bot.py — SUBSCRIBE/
+# UNSUBSCRIBE/SUBSCRIPTIONS commands, digest_loop())
+# ─────────────────────────────────────────────
+# Subscriptions are keyed purely by LXMF sender hash — no site account
+# needed, matching the "auch ohne Registrierung" requirement. Only public
+# categories are ever subscribable (enforced by the caller in lxmf_bot.py,
+# same reasoning as the mirror feature's public-only export): a restricted
+# category's group membership can't be reliably checked for an address with
+# no login, and a later-revoked membership wouldn't retroactively end an
+# LXMF subscription.
+def subscribe_rate_ok(sender_hash):
+    return _rate_limit_ok(f"subscribe:{sender_hash}", "subscribe",
+                           get_limit("rl_subscribe_count"), get_limit("rl_subscribe_window"))
+
+
+def record_subscribe_action(sender_hash):
+    _record_action(f"subscribe:{sender_hash}", "subscribe")
+
+
+def subscriptions_at_capacity():
+    return _table_count("category_subscriptions") >= get_limit("max_total_subscriptions")
+
+
+def subscribe_to_category(sender_hash, category_id):
+    con = get_db()
+    con.execute(
+        "INSERT OR IGNORE INTO category_subscriptions(sender_hash,category_id) VALUES (?,?)",
+        (sender_hash, category_id)
+    )
+    con.commit()
+    con.close()
+
+
+def unsubscribe_from_category(sender_hash, category_id):
+    """Returns True if a subscription actually existed and was removed."""
+    con = get_db()
+    cur = con.execute(
+        "DELETE FROM category_subscriptions WHERE sender_hash=? AND category_id=?",
+        (sender_hash, category_id)
+    )
+    con.commit()
+    removed = cur.rowcount > 0
+    con.close()
+    return removed
+
+
+def unsubscribe_all(sender_hash):
+    """Returns the number of subscriptions removed."""
+    con = get_db()
+    cur = con.execute("DELETE FROM category_subscriptions WHERE sender_hash=?", (sender_hash,))
+    con.commit()
+    removed = cur.rowcount
+    con.close()
+    return removed
+
+
+def get_subscriptions_for(sender_hash):
+    con = get_db()
+    rows = con.execute("""
+        SELECT c.* FROM category_subscriptions s
+        JOIN categories c ON c.id = s.category_id
+        WHERE s.sender_hash = ?
+        ORDER BY c.sort_order, c.name
+    """, (sender_hash,)).fetchall()
+    con.close()
+    return rows
+
+
+def get_all_subscriber_hashes():
+    con = get_db()
+    rows = con.execute("SELECT DISTINCT sender_hash FROM category_subscriptions").fetchall()
+    con.close()
+    return [r["sender_hash"] for r in rows]
+
+
+def get_subscription_counts():
+    """category_id -> number of distinct subscribers, for the admin page."""
+    con = get_db()
+    rows = con.execute(
+        "SELECT category_id, COUNT(DISTINCT sender_hash) as n FROM category_subscriptions GROUP BY category_id"
+    ).fetchall()
+    con.close()
+    return {r["category_id"]: r["n"] for r in rows}
+
+
+def get_new_articles_since(category_id, since_iso):
+    con = get_db()
+    rows = con.execute(
+        "SELECT * FROM articles WHERE category_id=? AND status='published' AND published_at > ? "
+        "ORDER BY published_at ASC",
+        (category_id, since_iso)
+    ).fetchall()
+    con.close()
+    return rows
+
+
+DIGEST_SEND_HOUR_KEY      = "digest_send_hour"
+DIGEST_LAST_RUN_AT_KEY    = "digest_last_run_at"
+DIGEST_LAST_SENT_DATE_KEY = "digest_last_sent_date"
+DIGEST_FORCE_SEND_KEY     = "digest_force_send"
+DIGEST_SEND_HOUR_DEFAULT  = 8
+
+
+def get_digest_send_hour():
+    try:
+        hour = int(get_setting(DIGEST_SEND_HOUR_KEY, ""))
+    except (ValueError, TypeError):
+        return DIGEST_SEND_HOUR_DEFAULT
+    return hour if 0 <= hour <= 23 else DIGEST_SEND_HOUR_DEFAULT
+
+
+def set_digest_send_hour(hour):
+    set_setting(DIGEST_SEND_HOUR_KEY, str(hour))
+
+
+def get_digest_last_run_at():
+    return get_setting(DIGEST_LAST_RUN_AT_KEY, "")
+
+
+def set_digest_last_run_at(iso):
+    set_setting(DIGEST_LAST_RUN_AT_KEY, iso)
+
+
+def get_digest_last_sent_date():
+    return get_setting(DIGEST_LAST_SENT_DATE_KEY, "")
+
+
+def set_digest_last_sent_date(date_s):
+    set_setting(DIGEST_LAST_SENT_DATE_KEY, date_s)
+
+
+def digest_force_send_requested():
+    return get_setting(DIGEST_FORCE_SEND_KEY, "0") == "1"
+
+
+def set_digest_force_send(requested):
+    set_setting(DIGEST_FORCE_SEND_KEY, "1" if requested else "0")
+
+
+def build_digest_text(sender_hash, since_iso):
+    """Combined daily-digest message for one subscriber: an overview of
+    every new article across all their subscribed (necessarily public)
+    categories, then each article's full text. Returns None if there is
+    nothing new — callers must not send an empty digest. Plain text, no
+    Micron codes: LXMF direct messages aren't rendered as Micron, unlike
+    the .mu web pages (same convention as the existing BACKUP/WIPE replies)."""
+    cats = get_subscriptions_for(sender_hash)
+    new_by_cat = []
+    for cat in cats:
+        arts = get_new_articles_since(cat["id"], since_iso)
+        if arts:
+            new_by_cat.append((cat, arts))
+
+    if not new_by_cat:
+        return None
+
+    lines = [f"Daily digest — {len(cats)} subscribed categor{'y' if len(cats) == 1 else 'ies'}", ""]
+    lines.append("New articles:")
+    for cat, arts in new_by_cat:
+        for a in arts:
+            lines.append(f"  [{cat['name']}] {a['title']} — {a['teaser'] or '(no teaser)'}")
+    lines.append("")
+    lines.append("=" * 40)
+
+    for cat, arts in new_by_cat:
+        for a in arts:
+            lines.append("")
+            lines.append(f"[{cat['name']}] {a['title']}")
+            lines.append(f"By {author_display(a)} · {fmt_time(a['published_at'])}")
+            lines.append("")
+            lines.append(a["body"])
+            if a["sources"]:
+                lines.append("")
+                lines.append("Sources:")
+                lines.append(a["sources"])
+            lines.append("-" * 40)
+
+    return "\n".join(lines)
+
+
 def create_category(slug, name, description, icon, color, visibility="public"):
     con = get_db()
     con.execute(
@@ -2150,6 +2342,7 @@ BACKUP_TABLES = [
     "category_groups", "category_permissions", "tags", "articles",
     "article_tags", "comments", "comment_votes", "editor_applications",
     "lists", "list_items", "settings", "lxmf_submissions",
+    "category_subscriptions",
 ]
 
 
@@ -2270,6 +2463,7 @@ WIPE_ALL_TABLES = [
     "article_tags", "article_views", "comments", "comment_votes",
     "editor_applications", "lists", "list_items", "sessions", "settings",
     "login_failures", "action_log", "lxmf_submissions", "wipe_attempts",
+    "category_subscriptions",
 ]
 
 
