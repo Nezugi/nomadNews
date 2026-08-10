@@ -39,10 +39,10 @@ pinned_ids = {a["id"] for a in pinned}
 # ─── Newest News ──────────────────────────────────────────────────────────────
 print()
 print(">>Newest News")
-top3 = m.get_latest_articles(list(visible_ids), limit=3)
-if not top3:
+newest = m.get_latest_articles(list(visible_ids), limit=2)
+if not newest:
     print("`F777No articles yet.`f")
-for art in top3:
+for art in newest:
     cat = m.get_category(art["category_id"])
     pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
     print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}")
@@ -56,7 +56,7 @@ print()
 print(">>By Category")
 any_category_articles = False
 for cat in m.get_visible_categories(user):
-    cat_articles = m.get_articles(category_id=cat["id"], status="published", limit=3)
+    cat_articles = m.get_articles(category_id=cat["id"], status="published", limit=1)
     if not cat_articles:
         continue
     any_category_articles = True

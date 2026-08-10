@@ -1901,7 +1901,7 @@ def get_article(article_id):
     return row
 
 
-def get_articles(category_id=None, status="published", limit=100):
+def get_articles(category_id=None, status="published", limit=100, offset=0):
     con = get_db()
     q = "SELECT * FROM articles WHERE status=?"
     params = [status]
@@ -1914,11 +1914,29 @@ def get_articles(category_id=None, status="published", limit=100):
     # id DESC as a tiebreaker: published_at only has second resolution, so
     # articles published within the same second would otherwise sort in an
     # undefined order instead of true chronological (insertion) order.
-    q += " ORDER BY published_at DESC, id DESC LIMIT ?"
+    q += " ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?"
     params.append(limit)
+    params.append(offset)
     rows = con.execute(q, params).fetchall()
     con.close()
     return rows
+
+
+def count_articles(category_id=None, status="published"):
+    """Total count matching the same filters as get_articles() — used to
+    compute page counts for pagination (category.mu)."""
+    con = get_db()
+    q = "SELECT COUNT(*) FROM articles WHERE status=?"
+    params = [status]
+    if category_id:
+        q += " AND category_id=?"
+        params.append(category_id)
+    if status == "published":
+        q += " AND (publish_at IS NULL OR publish_at <= ?)"
+        params.append(_now())
+    count = con.execute(q, params).fetchone()[0]
+    con.close()
+    return count
 
 
 def get_latest_articles(category_ids, limit=3):

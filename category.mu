@@ -48,7 +48,16 @@ if user and cat["visibility"] == "public":
         print(f"`[Subscribe`{m.page_path}/category.mu`id={cid}|action=web_subscribe|session={token}]")
 print()
 
-articles = m.get_articles(category_id=cid, status="published", limit=100)
+PER_PAGE = 5
+page_s = os.environ.get("var_page", "")
+page = int(page_s) if page_s.isdigit() and int(page_s) > 0 else 1
+
+total = m.count_articles(category_id=cid, status="published")
+total_pages = max(1, -(-total // PER_PAGE))  # ceil division
+page = min(page, total_pages)
+offset = (page - 1) * PER_PAGE
+
+articles = m.get_articles(category_id=cid, status="published", limit=PER_PAGE, offset=offset)
 pinned_ids = {a["id"] for a in m.get_pinned_articles()}
 if not articles:
     print("`F777No articles in this category yet.`f")
@@ -59,6 +68,16 @@ for art in articles:
     if art["teaser"]:
         print(f"`F777{art['teaser']}`f")
     print(f"`F777by {m.author_display(art)}  ·  {m.fmt_time(art['published_at'])}  ·  {art['views']} views`f")
+    print()
+
+if total_pages > 1:
+    nav_links = []
+    if page > 1:
+        nav_links.append(f"`[<- Prev`{m.page_path}/category.mu`id={cid}|page={page - 1}|session={token}]")
+    nav_links.append(f"`F777Page {page} / {total_pages}`f")
+    if page < total_pages:
+        nav_links.append(f"`[Next ->`{m.page_path}/category.mu`id={cid}|page={page + 1}|session={token}]")
+    print("  ".join(nav_links))
     print()
 
 m.print_footer()
