@@ -20,10 +20,7 @@ if m.get_session_user(token):
     exit()
 
 action      = os.environ.get("var_action", "")
-username    = os.environ.get("field_username", "").strip()[:32]
 username_id = os.environ.get("field_username_id", "").strip()[:32]
-pass_in     = os.environ.get("field_password", "").strip()
-pass2_in    = os.environ.get("field_password2", "").strip()
 
 remote_id = m.get_remote_identity()
 has_id    = m.is_valid_identity(remote_id)
@@ -50,72 +47,29 @@ if action == "reg_identity":
             m.print_footer()
             exit()
 
-# ── Handle: Register with password ───────────────────────────────────────────
-if action == "reg_password":
-    try:
-        if not username:
-            raise ValueError("Username must not be empty.")
-        if len(username) < 3:
-            raise ValueError("Username must be at least 3 characters.")
-        if len(pass_in) < 6:
-            raise ValueError("Password must be at least 6 characters.")
-        if pass_in != pass2_in:
-            raise ValueError("Passwords do not match.")
-        if not m.register_rate_ok(remote_id if has_id else ""):
-            raise ValueError("Too many registrations right now. Please try again in a bit.")
-        if m.users_at_capacity():
-            raise ValueError("Registration is temporarily closed — the site has reached its configured user limit.")
-        if m.get_user_by_name(username):
-            raise ValueError("Username already taken.")
-        uid = m.create_user(username, pass_in)
-        if not uid:
-            raise ValueError("Registration failed.")
-        m.record_register_action(remote_id if has_id else "")
-        new_token = m.create_session(uid)
-        m.success("Account created! You are now logged in.")
-        print(m.nav_bar(m.get_user_by_id(uid), new_token))
-        m.print_footer()
-        exit()
-    except ValueError as e:
-        m.error(str(e))
-
 print()
 print(">Register")
 print()
 
 if has_id:
     m.notice("Your node identity was detected.")
+    print(f"`F777Identity hash:`f {remote_id}")
     print()
     print(">>Register with Node Identity")
     print()
-    print("Just pick a username — no password needed.")
-    print("You will be logged in automatically on this node.")
+    print("Pick a username — no password needed, this site has no password")
+    print("login. You will be signed in automatically whenever you browse")
+    print("here with this same identity.")
     print()
     print("Username")
     print("`B333`<32|username_id`>`b")
     print()
     print(f"`[Register with Identity`{m.page_path}/register.mu`*|action=reg_identity]")
-    print()
-    print("-")
-    print()
-    print(">>Or: Register with Password")
-    print()
-    print("Use this if you also want to log in from other devices.")
 else:
-    print("`F777No node identity detected.`f")
-    print("`F555Enable 'Identify to Nodes' in NomadNet settings for passwordless login.`f")
-    print()
-    print(">>New Account")
+    print("`F777No node identity detected — this site has no password login,")
+    print("so registration needs one.`f")
+    print("`F555Enable 'Identify to Nodes' in NomadNet settings, then reopen this page.`f")
 
-print()
-print("Username")
-print("`B333`<32|username`>`b")
-print("Password")
-print("`B333`<!32|password`>`b")
-print("Confirm Password")
-print("`B333`<!32|password2`>`b")
-print()
-print(f"`[Register`{m.page_path}/register.mu`*|action=reg_password]")
 print()
 print(f"`F777Already have an account?`f  `[Login`{m.page_path}/login.mu]")
 print(m.nav_bar(None))

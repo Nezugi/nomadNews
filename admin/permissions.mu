@@ -86,6 +86,27 @@ if action == "set_title" and uid_str:
     except Exception as e:
         m.error(f"Error: {e}")
 
+# ── Link/clear a user's node identity ────────────────────────────────────────
+# Recovery path: this site has no password login, so an account with no
+# linked identity has no way back in on its own — and can't just
+# re-register under the same username either, since it's already taken.
+if action == "set_identity" and uid_str:
+    try:
+        uid = int(uid_str)
+        identity_hash = os.environ.get("field_identity_hash", "")
+        ok, msg = m.admin_set_identity(uid, identity_hash)
+        (m.success if ok else m.error)(msg)
+    except Exception as e:
+        m.error(f"Error: {e}")
+
+if action == "clear_identity" and uid_str:
+    try:
+        uid = int(uid_str)
+        m.admin_clear_identity(uid)
+        m.success("Identity unlinked.")
+    except Exception as e:
+        m.error(f"Error: {e}")
+
 # ── Select user ────────────────────────────────────────────────────────────────
 sel_user = None
 if uid_str:
@@ -118,6 +139,18 @@ if sel_user:
     print(f"`F777Current:`f {sel_user['editor_title'] or '(none)'}")
     print(f"`B333`<40|editor_title`{sel_user['editor_title']}>`b")
     print(f"`[Set Title`{m.page_path}/admin/permissions.mu`*|action=set_title|uid={sel_user['id']}|session={token}]")
+
+    print()
+    print(">>>Node Identity")
+    print(f"`F777Current:`f {sel_user['identity_hash'] or '(none linked — this account cannot log in)'}")
+    print("`F777There is no password login on this site — linking an identity here")
+    print("is the only way back in for an account that lost or never had one")
+    print("(e.g. it can't just re-register, the username is already taken).`f")
+    print("`B333`<32|identity_hash`>`b")
+    print(f"`[Link`{m.page_path}/admin/permissions.mu`*|action=set_identity|uid={sel_user['id']}|session={token}]", end="")
+    if sel_user["identity_hash"]:
+        print(f"  `Ff55`[Clear`{m.page_path}/admin/permissions.mu`action=clear_identity|uid={sel_user['id']}|session={token}]`f", end="")
+    print()
 
     print()
     print(">>>User Rights (not editorial)")

@@ -315,10 +315,22 @@ def cleanup():
 # ─────────────────────────────────────────────
 # Password
 # ─────────────────────────────────────────────
+# PBKDF2-HMAC-SHA256 rather than a single unstretched SHA256 round — every
+# password-like secret in the app (WIPE, LXMF publish, mirror export; user
+# login passwords no longer exist, see register_user_identity()) goes
+# through these two functions, so this upgrade covers all of them at once.
+# 600k (current OWASP guidance) measured ~0.9s per check on the target
+# Raspberry Pi 4 — too slow for a smooth admin action. 200k is still a
+# 200,000x cost increase over the original single round while staying
+# around ~0.3s, which is fine for these low-frequency checks (WIPE
+# messages, LXMF publish, mirror export handshake — none are hot paths).
+PBKDF2_ITERATIONS = 200_000
+
+
 def hash_password(password, salt=None):
     if salt is None:
         salt = secrets.token_hex(16)
-    h = hashlib.sha256((salt + password).encode()).hexdigest()
+    h = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), PBKDF2_ITERATIONS).hex()
     return h, salt
 
 
@@ -694,43 +706,6 @@ def mirror_disable_and_reset():
 
 
 # ─────────────────────────────────────────────
-# Login brute-force protection
-# ─────────────────────────────────────────────
-LOGIN_MAX_ATTEMPTS = 5
-LOGIN_LOCKOUT_MINUTES = 15
-
-
-def is_login_locked(username):
-    con = get_db()
-    row = con.execute("SELECT locked_until FROM login_failures WHERE username=?", (username,)).fetchone()
-    con.close()
-    return bool(row and row["locked_until"] and row["locked_until"] > _now())
-
-
-def record_login_failure(username):
-    con = get_db()
-    row = con.execute("SELECT attempts FROM login_failures WHERE username=?", (username,)).fetchone()
-    attempts = (row["attempts"] if row else 0) + 1
-    locked_until = None
-    if attempts >= LOGIN_MAX_ATTEMPTS:
-        locked_until = (_dt_now() + timedelta(minutes=LOGIN_LOCKOUT_MINUTES)).strftime("%Y-%m-%dT%H:%M:%S")
-    con.execute("""
-        INSERT INTO login_failures(username,attempts,last_attempt,locked_until) VALUES(?,?,?,?)
-        ON CONFLICT(username) DO UPDATE SET
-            attempts=excluded.attempts, last_attempt=excluded.last_attempt, locked_until=excluded.locked_until
-    """, (username, attempts, _now(), locked_until))
-    con.commit()
-    con.close()
-
-
-def clear_login_failures(username):
-    con = get_db()
-    con.execute("DELETE FROM login_failures WHERE username=?", (username,))
-    con.commit()
-    con.close()
-
-
-# ─────────────────────────────────────────────
 # Generic action rate-limiting & sitewide caps (admin/limits.mu)
 # ─────────────────────────────────────────────
 # Reticulum gives no IP address to key off, and identities are free to
@@ -1022,24 +997,6 @@ def _apply_default_permissions(user_id, con):
     )
 
 
-def create_user(username, password, is_admin=0):
-    pw_hash, pw_salt = hash_password(password)
-    con = get_db()
-    try:
-        con.execute(
-            "INSERT INTO users(username,pw_hash,pw_salt,is_admin) VALUES(?,?,?,?)",
-            (username, pw_hash, pw_salt, is_admin)
-        )
-        user_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
-        _apply_default_permissions(user_id, con)
-        con.commit()
-        return user_id
-    except sqlite3.IntegrityError:
-        return None
-    finally:
-        con.close()
-
-
 def get_user_by_name(username):
     con = get_db()
     row = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
@@ -1162,6 +1119,37 @@ def register_user_identity(username, identity_hash):
     con.commit()
     con.close()
     return user_id, None
+
+
+def admin_set_identity(user_id, identity_hash):
+    """Admin-only recovery path: link (or replace) a user's node identity
+    directly, without that user needing to browse in with it detected
+    themselves. Needed now that password login no longer exists — an
+    account with no linked identity has no way back in on its own, and
+    can't just re-register under the same username either (already taken).
+    Same validation/uniqueness rules as register_user_identity(). Returns
+    (ok, message)."""
+    identity_hash = (identity_hash or "").strip().lower()
+    if not is_valid_identity(identity_hash):
+        return False, "Not a valid 32-character hex identity hash."
+    con = get_db()
+    existing = con.execute(
+        "SELECT username FROM users WHERE identity_hash=? AND id!=?", (identity_hash, user_id)
+    ).fetchone()
+    if existing:
+        con.close()
+        return False, f"This identity is already linked to '{existing['username']}'."
+    con.execute("UPDATE users SET identity_hash=? WHERE id=?", (identity_hash, user_id))
+    con.commit()
+    con.close()
+    return True, "Identity linked."
+
+
+def admin_clear_identity(user_id):
+    con = get_db()
+    con.execute("UPDATE users SET identity_hash='' WHERE id=?", (user_id,))
+    con.commit()
+    con.close()
 
 
 def login_by_identity(identity_hash):
