@@ -39,6 +39,15 @@ vis   = os.environ.get("var_vis", "").strip() or (existing["visibility"] if exis
 picking_color = action == "pick_color"
 picking_vis   = action == "pick_vis"
 
+# ── Delete ────────────────────────────────────────────────────────────────
+if action == "delete" and cid:
+    target_s = os.environ.get("var_target", "")
+    target = int(target_s) if target_s.isdigit() else None
+    ok, msg = m.delete_category(cid, target)
+    (m.success if ok else m.error)(msg)
+    if ok:
+        cid, existing = None, None
+
 # ── Toggle group membership for a restricted category ───────────────────────
 if action == "toggle_group" and cid:
     gid = m.safe_int(os.environ.get("var_gid", "0"))
@@ -91,12 +100,38 @@ if picking_vis:
     m.print_footer()
     sys.exit()
 
+# ── Delete confirmation step ─────────────────────────────────────────────────
+if action == "delete_confirm" and existing:
+    print(f">>Delete '{existing['name']}'?")
+    article_count = m.count_all_articles_in_category(cid)
+    if article_count:
+        print(f"`F777This category has {article_count} article(s) — pick where to move them, "
+              "then it will be deleted:`f")
+        print()
+        for other in m.get_categories():
+            if other["id"] == cid:
+                continue
+            print(f"{m.category_badge(other)}  "
+                  f"`[Move articles here & Delete`{m.page_path}/admin/categories.mu`cid={cid}|action=delete|target={other['id']}|session={token}]")
+    else:
+        print("`F777This category has no articles.`f")
+        print(f"`[Confirm Delete`{m.page_path}/admin/categories.mu`cid={cid}|action=delete|session={token}]")
+    print()
+    print(f"`[Cancel`{m.page_path}/admin/categories.mu`session={token}]")
+    print()
+    m.print_footer()
+    sys.exit()
+
 # ── Category list ─────────────────────────────────────────────────────────────
 print(">>Categories")
-for c in m.get_categories():
+all_cats = m.get_categories()
+for c in all_cats:
     badge = m.category_badge(c)
     vis_tag = "`F777(public)`f" if c["visibility"] == "public" else "`Ff55(restricted)`f"
-    print(f"{badge} {vis_tag}  `[Edit`{m.page_path}/admin/categories.mu`cid={c['id']}|session={token}]")
+    print(f"{badge} {vis_tag}  `[Edit`{m.page_path}/admin/categories.mu`cid={c['id']}|session={token}]", end="")
+    if len(all_cats) > 1:
+        print(f"  `Ff55`[Delete`{m.page_path}/admin/categories.mu`cid={c['id']}|action=delete_confirm|session={token}]`f", end="")
+    print()
 
 print()
 print(">>New Category")

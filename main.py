@@ -1819,6 +1819,57 @@ def update_category(cat_id, name, description, icon, color, visibility):
     con.close()
 
 
+def count_all_articles_in_category(cat_id):
+    """Every article in the category regardless of status (pending/scheduled/
+    published/rejected/withdrawn) — unlike count_articles(), which only
+    counts one status at a time. Used by delete_category() since articles
+    of ANY status reference category_id and would violate the foreign key
+    if left behind."""
+    con = get_db()
+    count = con.execute("SELECT COUNT(*) FROM articles WHERE category_id=?", (cat_id,)).fetchone()[0]
+    con.close()
+    return count
+
+
+def delete_category(cat_id, move_articles_to=None):
+    """Deletes a category. Refuses to delete the last remaining category —
+    the rest of the app (submission forms, WIPE's post-wipe reseed, mirror's
+    reset, etc.) assumes at least one always exists. If the category still
+    has articles (any status), move_articles_to must name a different,
+    existing category to reassign them to first; group access, editor
+    permissions, and subscriptions tied to this category are removed
+    outright since they wouldn't make sense pointing at a category that no
+    longer exists. Returns (ok, message)."""
+    if len(get_categories()) <= 1:
+        return False, "Can't delete the last remaining category."
+
+    article_count = count_all_articles_in_category(cat_id)
+    if article_count > 0:
+        if not move_articles_to or move_articles_to == cat_id:
+            return False, "This category has articles — choose a different category to move them to first."
+        if not get_category(move_articles_to):
+            return False, "Target category not found."
+
+    con = get_db()
+    try:
+        if article_count > 0:
+            con.execute("UPDATE articles SET category_id=? WHERE category_id=?", (move_articles_to, cat_id))
+        con.execute("DELETE FROM category_groups WHERE category_id=?", (cat_id,))
+        con.execute("DELETE FROM category_permissions WHERE category_id=?", (cat_id,))
+        con.execute("DELETE FROM category_subscriptions WHERE category_id=?", (cat_id,))
+        con.execute("DELETE FROM categories WHERE id=?", (cat_id,))
+        con.commit()
+    except Exception as e:
+        con.rollback()
+        con.close()
+        return False, f"Delete failed, nothing was changed: {e}"
+    con.close()
+
+    if article_count:
+        return True, f"Category deleted and {article_count} article(s) moved."
+    return True, "Category deleted."
+
+
 # ─────────────────────────────────────────────
 # Tags
 # ─────────────────────────────────────────────
