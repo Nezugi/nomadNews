@@ -261,11 +261,11 @@ def init_db():
         c.executemany(
             "INSERT INTO categories (slug,name,icon,color,sort_order) VALUES (?,?,?,?,?)",
             [
-                ("lokal",     "Lokal",         "@", "4af", 1),
-                ("politik",   "Politik",       "#", "ca4", 2),
-                ("technik",   "Technik",       "~", "4be", 3),
-                ("gemeinschaft", "Gemeinschaft", "+", "1a6", 4),
-                ("diverses",  "Diverses",      "*", "777", 5),
+                ("lokal",     "Local",         "@", "4af", 1),
+                ("politik",   "Politics",      "#", "ca4", 2),
+                ("technik",   "Technology",    "~", "4be", 3),
+                ("gemeinschaft", "Community",  "+", "1a6", 4),
+                ("diverses",  "Misc",          "*", "777", 5),
             ]
         )
         con.commit()
@@ -675,11 +675,11 @@ def mirror_disable_and_reset():
         con.executemany(
             "INSERT INTO categories (slug,name,icon,color,sort_order) VALUES (?,?,?,?,?)",
             [
-                ("lokal",        "Lokal",        "@", "4af", 1),
-                ("politik",      "Politik",      "#", "ca4", 2),
-                ("technik",      "Technik",      "~", "4be", 3),
-                ("gemeinschaft", "Gemeinschaft", "+", "1a6", 4),
-                ("diverses",     "Diverses",     "*", "777", 5),
+                ("lokal",        "Local",        "@", "4af", 1),
+                ("politik",      "Politics",     "#", "ca4", 2),
+                ("technik",      "Technology",   "~", "4be", 3),
+                ("gemeinschaft", "Community",    "+", "1a6", 4),
+                ("diverses",     "Misc",         "*", "777", 5),
             ]
         )
         con.commit()
