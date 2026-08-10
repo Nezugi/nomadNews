@@ -296,12 +296,18 @@ def _migrate_column(cursor, table, column, col_def):
 # ─────────────────────────────────────────────
 def cleanup():
     now = _now()
+    today = _today()
     con = get_db()
     con.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
     # 24h is comfortably past the longest rate-limit window (1h, for
     # per-identity registration), so nothing still-relevant is ever purged.
     log_cutoff = (datetime.utcnow() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S")
     con.execute("DELETE FROM action_log WHERE created_at < ?", (log_cutoff,))
+    # article_views only exists for same-day view-count dedup (see
+    # record_view()) — a row for a past date can never be matched again, so
+    # keeping it serves no function, just a permanent per-viewer reading
+    # history sitting on disk for no reason. Purged daily like action_log.
+    con.execute("DELETE FROM article_views WHERE viewed_date < ?", (today,))
     con.commit()
     con.close()
 
@@ -2506,36 +2512,49 @@ def get_lxmf_submissions(limit=50):
 # very large, is low-value (the aggregate views count on each article is a
 # normal column and survives fine), and its raw rows are effectively a log
 # of who viewed what, which isn't something a backup file should carry.
+# Deliberately content-only — no "users", and no table that ties an
+# individual person/address to an action (user_permissions, user_groups,
+# category_permissions, comment_votes, editor_applications, lists/list_items,
+# lxmf_submissions, category_subscriptions). The backup file is written
+# under files_path, the node's PUBLIC download directory — anything in here
+# is effectively published to anyone who finds the link. A restore rebuilds
+# the public content (categories/articles/comments/tags); accounts,
+# permissions, and connection data have to be set up fresh afterward,
+# exactly like the post-WIPE recovery path already requires.
 BACKUP_TABLES = [
-    "users", "user_permissions", "groups", "user_groups", "categories",
-    "category_groups", "category_permissions", "tags", "articles",
-    "article_tags", "comments", "comment_votes", "editor_applications",
-    "lists", "list_items", "settings", "lxmf_submissions",
-    "category_subscriptions",
+    "categories", "category_groups", "groups", "tags",
+    "articles", "article_tags", "comments", "settings",
 ]
+
+# Settings keys that are secrets (password hashes/salts, or a plaintext
+# credential in mirror_origin_pw's case) — never included in a backup,
+# regardless of which table list above they'd otherwise fall under.
+SENSITIVE_SETTINGS_KEYS = {
+    LXMF_PUBLISH_PW_HASH_KEY, LXMF_PUBLISH_PW_SALT_KEY,
+    WIPE_PW1_HASH_KEY, WIPE_PW1_SALT_KEY,
+    WIPE_PW2_HASH_KEY, WIPE_PW2_SALT_KEY,
+    MIRROR_EXPORT_PW_HASH_KEY, MIRROR_EXPORT_PW_SALT_KEY,
+    MIRROR_ORIGIN_PW_KEY,
+}
 
 
 def export_backup():
-    """Dump all content tables to a timestamped JSON file under files_path
-    and return its filename. Password hashes/salts are never included —
-    the resulting file is written under the node's public file-download
-    directory, and a salted-hash dump sitting behind a public download link
-    would let anyone offline-crack every account's password (or the LXMF
-    direct-publish password, same reasoning). A restored install needs a
-    fresh admin login (see create_admin.py) and a fresh LXMF publish
-    password, same disaster-recovery pattern as every other suite app."""
+    """Dump content-only tables (see BACKUP_TABLES) to a timestamped JSON
+    file under files_path and return its filename. No accounts, permissions,
+    or connection data (subscriptions, LXMF submission senders, reading
+    lists, vote records) are ever included — the resulting file is written
+    under the node's public file-download directory, so anything in here is
+    effectively published to anyone who finds the link. A restored install
+    needs a fresh admin login (see create_admin.py), fresh editor grants,
+    and a fresh LXMF publish password, same disaster-recovery pattern as
+    the post-WIPE recovery path."""
     os.makedirs(files_path, exist_ok=True)
     con = get_db()
     data = {}
     for table in BACKUP_TABLES:
         rows = [dict(r) for r in con.execute(f"SELECT * FROM {table}").fetchall()]
-        if table == "users":
-            for r in rows:
-                r.pop("pw_hash", None)
-                r.pop("pw_salt", None)
         if table == "settings":
-            rows = [r for r in rows
-                    if r["key"] not in (LXMF_PUBLISH_PW_HASH_KEY, LXMF_PUBLISH_PW_SALT_KEY)]
+            rows = [r for r in rows if r["key"] not in SENSITIVE_SETTINGS_KEYS]
         data[table] = rows
     con.close()
     filename = f"nomadnews_backup_{_dt_now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -2579,10 +2598,12 @@ def import_backup(filename):
     in the given file (must already exist in files_path — there is no file
     upload in Micron, so the admin has to place the file there themselves,
     e.g. by re-using a previous export or copying one in over shell access).
-    Imported user accounts have no password (pw_hash/pw_salt are never in a
-    backup) — same state as a fresh identity-only account: they can log in
-    via node identity if one was linked, otherwise need a new password set
-    some other way. Returns (ok, message)."""
+    Since BACKUP_TABLES is content-only, this never touches accounts,
+    permissions, or connection data — articles/comments will show
+    "Unknown"/"?" authorship where the original account no longer exists
+    locally (author_display()/comment_author_display() already degrade to
+    that), and any restricted category's group access needs to be
+    reconfigured from scratch. Returns (ok, message)."""
     path = os.path.join(files_path, os.path.basename(filename))
     if not os.path.isfile(path):
         return False, "File not found."
@@ -2601,9 +2622,6 @@ def import_backup(filename):
         for table in BACKUP_TABLES:
             for row in data.get(table, []):
                 row = dict(row)
-                if table == "users":
-                    row.setdefault("pw_hash", "")
-                    row.setdefault("pw_salt", "")
                 cols = list(row.keys())
                 placeholders = ",".join("?" * len(cols))
                 con.execute(
