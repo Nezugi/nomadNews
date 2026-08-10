@@ -1373,19 +1373,48 @@ def get_editor_categories(user):
     return rows
 
 
-def get_all_editors():
-    """Every user who is an admin or holds at least one editorial right somewhere."""
+EDITOR_RIGHTS_EXISTS = """EXISTS (
+    SELECT 1 FROM category_permissions cp
+    WHERE cp.user_id=u.id AND
+        (cp.can_write OR cp.can_publish OR cp.can_edit_own OR cp.can_edit_others OR
+         cp.can_delete OR cp.can_breaking_news OR cp.can_approve_editors OR cp.can_moderate_comments)
+)"""
+
+
+def get_editors_page(limit=10, offset=0):
+    """Every user who is an admin or holds at least one editorial right
+    somewhere, each with their total published self-authored article count,
+    sorted by that count descending (most prolific first) — for editors.mu.
+    Article counts are computed via a grouped subquery rather than a plain
+    JOIN against category_permissions, since a user with rights on several
+    categories would otherwise produce one permissions row per category and
+    silently multiply their article count."""
     con = get_db()
-    rows = con.execute("""
-        SELECT DISTINCT u.* FROM users u
-        LEFT JOIN category_permissions cp ON cp.user_id=u.id
-        WHERE u.is_admin=1 OR
-            (cp.can_write OR cp.can_publish OR cp.can_edit_own OR cp.can_edit_others OR
-             cp.can_delete OR cp.can_breaking_news OR cp.can_approve_editors OR cp.can_moderate_comments)
-        ORDER BY u.username
-    """).fetchall()
+    rows = con.execute(f"""
+        SELECT u.*, COALESCE(ac.article_count, 0) as article_count
+        FROM users u
+        LEFT JOIN (
+            SELECT submitted_by, COUNT(*) as article_count
+            FROM articles
+            WHERE author_mode='self' AND status='published'
+            GROUP BY submitted_by
+        ) ac ON ac.submitted_by = u.id
+        WHERE u.is_admin=1 OR {EDITOR_RIGHTS_EXISTS}
+        ORDER BY article_count DESC, u.username
+        LIMIT ? OFFSET ?
+    """, (limit, offset)).fetchall()
     con.close()
     return rows
+
+
+def count_editors():
+    con = get_db()
+    count = con.execute(f"""
+        SELECT COUNT(*) FROM users u
+        WHERE u.is_admin=1 OR {EDITOR_RIGHTS_EXISTS}
+    """).fetchone()[0]
+    con.close()
+    return count
 
 
 # ─────────────────────────────────────────────

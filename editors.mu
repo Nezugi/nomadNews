@@ -15,7 +15,16 @@ if user:
     print(f"`[Become an Editor`{m.page_path}/apply_editor.mu`session={token}]")
     print()
 
-editors = m.get_all_editors()
+PER_PAGE = 10
+page_s = os.environ.get("var_page", "")
+page = int(page_s) if page_s.isdigit() and int(page_s) > 0 else 1
+
+total = m.count_editors()
+total_pages = max(1, -(-total // PER_PAGE))  # ceil division
+page = min(page, total_pages)
+offset = (page - 1) * PER_PAGE
+
+editors = m.get_editors_page(limit=PER_PAGE, offset=offset)
 if not editors:
     print("`F777No editors yet.`f")
 
@@ -43,6 +52,16 @@ for ed in editors:
             print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
     else:
         print("`F777No published articles yet.`f")
+    print()
+
+if total_pages > 1:
+    nav_links = []
+    if page > 1:
+        nav_links.append(f"`[<- Prev`{m.page_path}/editors.mu`page={page - 1}|session={token}]")
+    nav_links.append(f"`F777Page {page} / {total_pages}`f")
+    if page < total_pages:
+        nav_links.append(f"`[Next ->`{m.page_path}/editors.mu`page={page + 1}|session={token}]")
+    print("  ".join(nav_links))
     print()
 
 m.print_footer()
