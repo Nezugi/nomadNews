@@ -52,6 +52,10 @@ GROUPS = [
         ("rl_subscribe_window",     "rl_subscribe_window",     "Window length", "seconds"),
         ("max_total_subscriptions", "max_total_subscriptions", "Max total subscriptions sitewide (hard cap)", ""),
     ]),
+    ("LATEST Requests (per sender)", [
+        ("rl_latest_count",  "rl_latest_count",  "Max LATEST requests per sender, per window", ""),
+        ("rl_latest_window", "rl_latest_window", "Window length", "seconds"),
+    ]),
     ("Registration", [
         ("rl_register_global_count",    "rl_register_global_count",    "Max registrations sitewide, per window", ""),
         ("rl_register_global_window",   "rl_register_global_window",   "Sitewide window length", "seconds"),

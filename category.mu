@@ -4,12 +4,17 @@ sys.path.insert(0, os.path.dirname(__file__))
 import main as m
 
 print("#!c=0")
-token = os.environ.get("var_session", "")
-user  = m.get_session_user(token)
+token  = os.environ.get("var_session", "")
+user   = m.get_session_user(token)
+action = os.environ.get("var_action", "")
 
 cid_s = os.environ.get("var_id", "")
 cid   = int(cid_s) if cid_s.isdigit() else 0
 cat   = m.get_category(cid) if cid else None
+
+action_ok, action_msg = None, ""
+if action in ("web_subscribe", "web_unsubscribe") and user and cid:
+    action_ok, action_msg = m.web_subscribe_toggle(user, cid, action == "web_subscribe")
 
 m.print_header()
 print(m.nav_bar(user, token))
@@ -27,9 +32,20 @@ if not m.can_see_category(user, cat):
     sys.exit()
 
 print()
+if action_msg:
+    (m.success if action_ok else m.error)(action_msg)
+    print()
 print(m.category_badge(cat))
 if cat["description"]:
     print(f"`F777{cat['description']}`f")
+if user and cat["visibility"] == "public":
+    address = (user["lxmf_address"] or "").strip().lower()
+    if not address:
+        print("`F777Set your LXMF address in your profile to subscribe.`f")
+    elif m.is_subscribed(address, cat["id"]):
+        print(f"`[Unsubscribe`{m.page_path}/category.mu`id={cid}|action=web_unsubscribe|session={token}]")
+    else:
+        print(f"`[Subscribe`{m.page_path}/category.mu`id={cid}|action=web_subscribe|session={token}]")
 print()
 
 articles = m.get_articles(category_id=cid, status="published", limit=100)

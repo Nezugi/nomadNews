@@ -764,6 +764,8 @@ LIMIT_DEFAULTS = {
     "rl_sitewide_views_per_min":    120,   # article view *requests* per minute, sitewide — the actual load guard
     "rl_subscribe_count":          10,     # SUBSCRIBE/UNSUBSCRIBE commands per window, per sender
     "rl_subscribe_window":         300,
+    "rl_latest_count":             10,     # LATEST requests per window, per sender
+    "rl_latest_window":            300,
     "max_total_comments":          50000,  # sitewide hard cap, new comments blocked once reached
     "max_total_votes":             200000,
     "max_total_users":             5000,   # sitewide hard cap, new registrations blocked once reached
@@ -1538,6 +1540,15 @@ def record_subscribe_action(sender_hash):
     _record_action(f"subscribe:{sender_hash}", "subscribe")
 
 
+def latest_rate_ok(sender_hash):
+    return _rate_limit_ok(f"latest:{sender_hash}", "latest",
+                           get_limit("rl_latest_count"), get_limit("rl_latest_window"))
+
+
+def record_latest_action(sender_hash):
+    _record_action(f"latest:{sender_hash}", "latest")
+
+
 def subscriptions_at_capacity():
     return _table_count("category_subscriptions") >= get_limit("max_total_subscriptions")
 
@@ -1594,6 +1605,42 @@ def get_all_subscriber_hashes():
     return [r["sender_hash"] for r in rows]
 
 
+def is_subscribed(sender_hash, category_id):
+    con = get_db()
+    row = con.execute(
+        "SELECT 1 FROM category_subscriptions WHERE sender_hash=? AND category_id=? LIMIT 1",
+        (sender_hash, category_id)
+    ).fetchone()
+    con.close()
+    return row is not None
+
+
+def web_subscribe_toggle(user, category_id, subscribe):
+    """Used by categories.mu/category.mu's website subscribe/unsubscribe
+    links — same validation as the LXMF SUBSCRIBE/UNSUBSCRIBE commands
+    (public categories only, same rate limit/capacity), just keyed by the
+    logged-in user's profile lxmf_address instead of a live LXMF sender
+    hash. Returns (ok, message)."""
+    address = (user["lxmf_address"] or "").strip().lower()
+    if not address:
+        return False, "Set your LXMF address on your profile first."
+    category = get_category(category_id)
+    if not category or category["visibility"] != "public":
+        return False, "That category can't be subscribed to."
+    if not subscribe_rate_ok(address):
+        return False, "Too many changes too fast. Please wait a bit and try again."
+    record_subscribe_action(address)
+    if subscribe:
+        if subscriptions_at_capacity():
+            return False, "Subscriptions are temporarily closed — the site has reached its configured limit."
+        subscribe_to_category(address, category_id)
+        return True, f"Subscribed to '{category['name']}'."
+    removed = unsubscribe_from_category(address, category_id)
+    if removed:
+        return True, f"Unsubscribed from '{category['name']}'."
+    return True, f"You weren't subscribed to '{category['name']}'."
+
+
 def get_subscription_counts():
     """category_id -> number of distinct subscribers, for the admin page."""
     con = get_db()
@@ -1620,6 +1667,9 @@ DIGEST_LAST_RUN_AT_KEY    = "digest_last_run_at"
 DIGEST_LAST_SENT_DATE_KEY = "digest_last_sent_date"
 DIGEST_FORCE_SEND_KEY     = "digest_force_send"
 DIGEST_SEND_HOUR_DEFAULT  = 8
+
+LATEST_DEFAULT_COUNT = 5   # used when the LXMF LATEST command omits a count
+LATEST_MAX_COUNT     = 20  # hard cap regardless of what a sender asks for
 
 
 def get_digest_send_hour():
@@ -1658,13 +1708,29 @@ def set_digest_force_send(requested):
     set_setting(DIGEST_FORCE_SEND_KEY, "1" if requested else "0")
 
 
+def format_article_full(category, article):
+    """One article's full plain-text rendering — shared by build_digest_text()
+    and the LATEST LXMF command, so the two never drift apart. No Micron
+    codes: LXMF direct messages aren't rendered as Micron, unlike the .mu
+    web pages (same convention as the existing BACKUP/WIPE replies)."""
+    lines = [
+        f"[{category['name']}] {article['title']}",
+        f"By {author_display(article)} · {fmt_time(article['published_at'])}",
+        "",
+        article["body"],
+    ]
+    if article["sources"]:
+        lines.append("")
+        lines.append("Sources:")
+        lines.append(article["sources"])
+    return "\n".join(lines)
+
+
 def build_digest_text(sender_hash, since_iso):
     """Combined daily-digest message for one subscriber: an overview of
     every new article across all their subscribed (necessarily public)
     categories, then each article's full text. Returns None if there is
-    nothing new — callers must not send an empty digest. Plain text, no
-    Micron codes: LXMF direct messages aren't rendered as Micron, unlike
-    the .mu web pages (same convention as the existing BACKUP/WIPE replies)."""
+    nothing new — callers must not send an empty digest."""
     cats = get_subscriptions_for(sender_hash)
     new_by_cat = []
     for cat in cats:
@@ -1686,16 +1752,21 @@ def build_digest_text(sender_hash, since_iso):
     for cat, arts in new_by_cat:
         for a in arts:
             lines.append("")
-            lines.append(f"[{cat['name']}] {a['title']}")
-            lines.append(f"By {author_display(a)} · {fmt_time(a['published_at'])}")
-            lines.append("")
-            lines.append(a["body"])
-            if a["sources"]:
-                lines.append("")
-                lines.append("Sources:")
-                lines.append(a["sources"])
+            lines.append(format_article_full(cat, a))
             lines.append("-" * 40)
 
+    return "\n".join(lines)
+
+
+def format_latest_text(category, articles):
+    """Reply text for the LATEST LXMF command — same per-article formatting
+    as the digest, just for an explicit on-demand count instead of "what's
+    new since last time"."""
+    lines = [f"Latest {len(articles)} article(s) in '{category['name']}':"]
+    for a in articles:
+        lines.append("")
+        lines.append(format_article_full(category, a))
+        lines.append("-" * 40)
     return "\n".join(lines)
 
 

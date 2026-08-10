@@ -21,6 +21,7 @@
 #   Emergency wipe:      WIPE/-/<password 1>              (step 1)
 #                         WIPE/-/<password 2>/-/<notice>   (step 2, same sender, within 15 min)
 #   Mirror export:       MIRROR_EXPORT/-/<password>        (see below)
+#   Latest articles:     LATEST/-/<category>  or  LATEST/-/<category>/-/<count>
 #   Subscribe:           SUBSCRIBE/-/<category>
 #   Unsubscribe:         UNSUBSCRIBE/-/<category>  or  UNSUBSCRIBE (all)
 #   List subscriptions:  SUBSCRIPTIONS
@@ -231,6 +232,7 @@ def handle_wipe_step2(pw2_candidate, notice_text, sender_hex):
 
 SUBSCRIBE_PREFIX = "SUBSCRIBE" + FIELD_SEP
 UNSUBSCRIBE_PREFIX = "UNSUBSCRIBE" + FIELD_SEP
+LATEST_PREFIX = "LATEST" + FIELD_SEP
 
 # Fixed, hand-written text — deliberately NOT generated from the actual
 # command list, so BACKUP/WIPE/MIRROR_EXPORT can never accidentally end up
@@ -241,12 +243,32 @@ HELP_TEXT = (
     f"Submit an article for review:\n  Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources\n\n"
     f"Publish directly (only if you have the publish password):\n"
     f"  Password{FIELD_SEP}Category{FIELD_SEP}Title{FIELD_SEP}Article text{FIELD_SEP}Sources\n\n"
+    f"Get the latest articles in a category (default {m.LATEST_DEFAULT_COUNT}, max {m.LATEST_MAX_COUNT}):\n"
+    f"  LATEST{FIELD_SEP}<category>\n  LATEST{FIELD_SEP}<category>{FIELD_SEP}<count>\n\n"
     f"Subscribe to a category (daily digest of new articles):\n  SUBSCRIBE{FIELD_SEP}<category>\n\n"
     f"Unsubscribe from one category:\n  UNSUBSCRIBE{FIELD_SEP}<category>\n\n"
     f"Unsubscribe from everything:\n  UNSUBSCRIBE\n\n"
     f"List your current subscriptions:\n  SUBSCRIPTIONS\n\n"
     f"Show this help text:\n  HELP"
 )
+
+
+def handle_latest(cat_text, count_text, sender_hex):
+    if not m.latest_rate_ok(sender_hex):
+        return "You're requesting too fast. Please wait a bit and try again."
+    category = m.find_category_by_text(cat_text)
+    if not category:
+        cats = ", ".join(c["name"] for c in m.get_categories() if c["visibility"] == "public")
+        return f"Unknown category '{cat_text}'. Available: {cats}"
+    if category["visibility"] != "public":
+        return f"'{category['name']}' is a restricted category and isn't available via LXMF."
+    count = m.safe_int(count_text, m.LATEST_DEFAULT_COUNT) if count_text else m.LATEST_DEFAULT_COUNT
+    count = max(1, min(count, m.LATEST_MAX_COUNT))
+    m.record_latest_action(sender_hex)
+    articles = m.get_articles(category_id=category["id"], status="published", limit=count)
+    if not articles:
+        return f"No published articles in '{category['name']}' yet."
+    return m.format_latest_text(category, articles)
 
 
 def handle_subscribe(cat_text, sender_hex):
@@ -345,6 +367,12 @@ def process_message(content, sender_hash):
 
     if content.upper() == "SUBSCRIPTIONS":
         return handle_subscriptions_list(sender_hex)
+
+    if content.startswith(LATEST_PREFIX):
+        latest_parts = content[len(LATEST_PREFIX):].split(FIELD_SEP, maxsplit=1)
+        latest_cat = latest_parts[0].strip()
+        latest_count = latest_parts[1].strip() if len(latest_parts) == 2 else ""
+        return handle_latest(latest_cat, latest_count, sender_hex)
 
     if content.upper() == "HELP":
         return HELP_TEXT
