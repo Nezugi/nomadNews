@@ -21,20 +21,26 @@ if not publish_cats and not approve_cats:
 
 action = os.environ.get("var_action", "")
 
-if action == "publish":
+# Publish/reject only act on articles that are actually waiting for review.
+# Without the status check, can_publish alone was enough to take a live
+# article offline via action=reject (a withdraw without can_delete), to
+# re-publish a withdrawn or rejected one past the admin-only archive
+# "restore" path, or to bump an already-published article back to the top
+# (publish_article resets published_at). Re-sends of an old link after
+# another reviewer handled the article now get a notice instead.
+if action in ("publish", "reject"):
     aid = m.safe_int(os.environ.get("var_id", "0"))
     art = m.get_article(aid)
     if art and m.can_publish(user, art["category_id"]):
-        m.publish_article(aid, user["id"])
-        m.success("Article published.")
-
-if action == "reject":
-    aid = m.safe_int(os.environ.get("var_id", "0"))
-    art = m.get_article(aid)
-    if art and m.can_publish(user, art["category_id"]):
-        reason = os.environ.get("field_reason", "").strip()
-        m.reject_article(aid, user["id"], reason)
-        m.success("Article rejected.")
+        if art["status"] != "pending":
+            m.error("This article isn't waiting for review anymore — nothing was changed.")
+        elif action == "publish":
+            m.publish_article(aid, user["id"])
+            m.success("Article published.")
+        else:
+            reason = os.environ.get("field_reason", "").strip()
+            m.reject_article(aid, user["id"], reason)
+            m.success("Article rejected.")
 
 if action == "approve_editor":
     app_id = m.safe_int(os.environ.get("var_app", "0"))

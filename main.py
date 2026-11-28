@@ -1979,6 +1979,32 @@ def get_all_tags():
     return rows
 
 
+def get_visible_tags(user):
+    """Tags with at least one PUBLISHED article in a category `user` may
+    see, with that visible count. get_all_tags() counts every article of
+    every status and category — on the public tag cloud that revealed tags
+    (and how many articles carry them) from restricted categories and from
+    pending/rejected/withdrawn submissions."""
+    visible_ids = {c["id"] for c in get_visible_categories(user)}
+    con = get_db()
+    rows = con.execute("""
+        SELECT t.id, t.name, a.category_id, COUNT(*) AS n
+        FROM tags t
+        JOIN article_tags at ON at.tag_id=t.id
+        JOIN articles a ON a.id=at.article_id
+        WHERE a.status='published' AND (a.publish_at IS NULL OR a.publish_at <= ?)
+        GROUP BY t.id, a.category_id
+    """, (_now(),)).fetchall()
+    con.close()
+    tags = {}
+    for r in rows:
+        if r["category_id"] not in visible_ids:
+            continue
+        t = tags.setdefault(r["id"], {"id": r["id"], "name": r["name"], "article_count": 0})
+        t["article_count"] += r["n"]
+    return sorted(tags.values(), key=lambda t: t["name"])
+
+
 # ─────────────────────────────────────────────
 # Articles
 # ─────────────────────────────────────────────

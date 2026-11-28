@@ -35,7 +35,14 @@ if not articles:
     print("`F777This list is empty.`f")
 for art in articles:
     cat = m.get_category(art["category_id"])
+    remove_link = f"`[Remove`{m.page_path}/list.mu`id={lid}|action=remove|aid={art['id']}|session={token}]"
+    # A saved article can later be withdrawn/rejected, or the user can lose
+    # access to its restricted category — then its title must not be shown
+    # anymore; keep a placeholder so the entry can still be removed.
+    if art["status"] != "published" or not cat or not m.can_see_category(user, cat):
+        print(f"`F777(article no longer available)`f  {remove_link}")
+        continue
     print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f  "
-          f"`[Remove`{m.page_path}/list.mu`id={lid}|action=remove|aid={art['id']}|session={token}]")
+          f"{remove_link}")
 
 m.print_footer()

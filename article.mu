@@ -174,14 +174,25 @@ if action == "vote" and user and m.can_vote(user) and not mirror_active:
     else:
         cid = m.safe_int(os.environ.get("var_cid", "0"))
         value = m.safe_int(os.environ.get("var_value", "0"))
-        if value in (1, -1) and m.get_comment(cid):
+        target = m.get_comment(cid)
+        # The comment must belong to THIS article (whose category access was
+        # checked above) — otherwise any cid could be voted on through any
+        # visible article, incl. comments in restricted categories. Deleted
+        # comments show no vote links, so they can't be voted on either.
+        if (value in (1, -1) and target and target["article_id"] == aid
+                and not target["is_deleted"]):
             m.vote_comment(cid, user["id"], value)
             m.record_vote_action(user["id"])
 
 if action == "delete_comment" and user and not mirror_active:
     cid = m.safe_int(os.environ.get("var_cid", "0"))
     target = m.get_comment(cid)
-    if target and (target["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
+    # Moderation rights are checked against THIS article's category, so the
+    # comment must belong to this article — before, a moderator of one
+    # category could delete comments anywhere by pairing an article id from
+    # their own category with any comment id.
+    if target and target["article_id"] == aid and (
+            target["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
         m.delete_comment(cid)
 
 if action == "comment" and user and m.can_comment(user) and not mirror_active:
@@ -193,6 +204,13 @@ if action == "comment" and user and m.can_comment(user) and not mirror_active:
         body = os.environ.get("field_body", "").strip()
         parent_raw = os.environ.get("var_reply", "")
         parent_id = int(parent_raw) if parent_raw.isdigit() else None
+        if parent_id is not None:
+            # A reply to a comment of another article would be stored but
+            # never shown (it hangs off a parent that isn't in this thread);
+            # post it as a top-level comment instead.
+            parent = m.get_comment(parent_id)
+            if not parent or parent["article_id"] != aid:
+                parent_id = None
         if body:
             m.create_comment(aid, parent_id, user["id"], body)
             m.record_comment_action(user["id"])
