@@ -49,7 +49,9 @@ def page_params(s):
 ROLES = ["anon", "user", "editor", "outsider", "admin"]
 
 
-def normalize(text, tokens):
+def normalize(text, tokens, sandbox_root=None):
+    if sandbox_root:
+        text = text.replace(sandbox_root, "<SANDBOX>")
     for t in tokens:
         text = text.replace(t, "<TOKEN>")
     text = re.sub(r"\d{2}-\d{2}-\d{4} \d{2}:\d{2}", "<TIME>", text)
@@ -90,7 +92,7 @@ def main():
                     key = f"{page} {role} {json.dumps(extra, sort_keys=True)}"
                     if rc != 0 or "Traceback" in err:
                         failures.append((key, rc, err.strip()[-800:]))
-                    snap[key] = normalize(out, tokens)
+                    snap[key] = normalize(out, tokens, os.path.dirname(app))
         if snapshot_path:
             with open(snapshot_path, "w", encoding="utf-8") as f:
                 json.dump(snap, f, indent=1, sort_keys=True)

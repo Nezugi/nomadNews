@@ -796,6 +796,10 @@ LIMIT_DEFAULTS = {
     "rl_wipe_attempt_window":      1800,
     "rl_mirror_export_count":      10,     # MIRROR_EXPORT requests per window, per sender
     "rl_mirror_export_window":     3600,
+    "rl_pw_fail_sender_count":     5,      # wrong LXMF publish / mirror export passwords per window, per sender
+    "rl_pw_fail_sender_window":    3600,
+    "rl_pw_fail_global_count":     30,     # same, sitewide (sender identities are free to create)
+    "rl_pw_fail_global_window":    3600,
     "rl_register_global_count":    10,     # registrations per window, sitewide
     "rl_register_global_window":   60,
     "rl_register_identity_count":  2,      # registrations per window, per identity
@@ -942,6 +946,40 @@ def mirror_export_rate_ok(sender_hash):
 
 def record_mirror_export_action(sender_hash):
     _record_action(f"mirrorexport:{sender_hash}", "mirror_export")
+
+
+# Wrong-password lockout for the two LXMF features protected by a shared
+# password (direct publishing, mirror export). Before this, a wrong guess
+# was never counted: the publish path returned before any rate limit, and
+# MIRROR_EXPORT only recorded *successful* requests — unlimited online
+# guessing, each guess also costing ~0.3 s of PBKDF2 CPU in the bot.
+# Two tiers, per kind ("publish" / "mirror"), checked BEFORE the password
+# is verified so a locked-out sender burns no CPU and learns nothing (even
+# the right password is refused while locked out):
+#   * per sender hash   — stops one identity from guessing
+#   * sitewide          — Reticulum identities are free, so per-sender
+#                         alone can be sidestepped by rotating identities.
+# Unlike WIPE (deliberately never sitewide, see wipe_attempt_rate_ok) a
+# sitewide lockout here only pauses direct publishing / mirror export for
+# the window — submitting for review keeps working — which is an
+# acceptable price for making brute force impractical.
+PASSWORD_FAILURE_KINDS = ("publish", "mirror")
+
+
+def password_failure_ok(sender_hash, kind):
+    assert kind in PASSWORD_FAILURE_KINDS
+    action = f"{kind}_pw_fail"
+    return (_rate_limit_ok(f"pwfail:{sender_hash}", action,
+                           get_limit("rl_pw_fail_sender_count"), get_limit("rl_pw_fail_sender_window"))
+            and _rate_limit_ok("global", action,
+                               get_limit("rl_pw_fail_global_count"), get_limit("rl_pw_fail_global_window")))
+
+
+def record_password_failure(sender_hash, kind):
+    assert kind in PASSWORD_FAILURE_KINDS
+    action = f"{kind}_pw_fail"
+    _record_action(f"pwfail:{sender_hash}", action)
+    _record_action("global", action)
 
 
 def vote_rate_ok(user_id):

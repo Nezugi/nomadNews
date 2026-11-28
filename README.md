@@ -81,10 +81,12 @@ Required for article submission over LXMF, category subscriptions and the daily 
 
 **Sender verification:** the bot only processes messages whose LXMF signature it could verify. LXMF delivers every message to the application, including ones with a forged sender address — and BACKUP permissions, the mirror origin check, the WIPE sender binding, account attribution and subscriptions all depend on that address being real. A message from a sender whose identity the node hasn't learned yet (no announce received) is dropped too; the bot requests a path to that sender, so resending a little later works. No reply is possible in that case anyway, since replying needs the same identity.
 
+**Password lockout:** wrong LXMF publish and mirror-export passwords are counted per sender (default 5 per hour) and sitewide (default 30 per hour, since sender identities are free to create). While locked, even the right password is refused and no password check runs. A sitewide lockout only pauses direct publishing / mirror export; submitting for review keeps working. Both limits are adjustable under *Admin → Site Protection Limits*.
+
 ### Tests
 
 ```bash
-python3 tests/test_critical.py   # unit/regression tests (LXMF parts need rns + lxmf)
+python3 -m unittest discover -s tests   # all unit/regression tests (LXMF parts need rns + lxmf)
 python3 tests/smoke_pages.py     # renders every page for every role, fails on any traceback
 ```
 
