@@ -36,10 +36,10 @@ for cat in mod_cats:
         found = True
         author = m.get_user_by_id(c["user_id"])
         print()
-        print(f"{m.category_badge(cat)}  in `!{c['article_title']}`!  "
+        print(f"{m.category_badge(cat)}  in `!{m.mu(c['article_title'])}`!  "
               f"`[view`{m.page_path}/article.mu`id={c['article_id']}|session={token}]")
-        print(f"`F777{author['username'] if author else '?'}  ·  {m.fmt_time(c['created_at'])}`f")
-        for line in c["body"].split("\n"):
+        print(f"`F777{m.mu(author['username']) if author else '?'}  ·  {m.fmt_time(c['created_at'])}`f")
+        for line in m.mu_lines(c["body"]):
             print(line)
         print(f"`[Delete`{m.page_path}/moderate_comments.mu`action=delete|cid={c['id']}|session={token}]")
 

@@ -9,7 +9,7 @@ token = os.environ.get("var_session", "")
 user  = m.require_admin(token)
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Groups")
+print(f">{m.mu(m.site_name)} — Groups")
 print(m.nav_bar(user, token, back_url=back))
 
 action = os.environ.get("var_action", "")
@@ -17,8 +17,8 @@ gid_s  = os.environ.get("var_gid", "")
 gid    = int(gid_s) if gid_s.isdigit() else None
 
 if action == "create":
-    name = os.environ.get("field_name", "").strip()[:40]
-    desc = os.environ.get("field_description", "").strip()[:150]
+    name = m.form_text(os.environ.get("field_name", "")).strip()[:40]
+    desc = m.form_text(os.environ.get("field_description", "")).strip()[:150]
     if not name:
         m.error("Name is required.")
     else:
@@ -38,7 +38,7 @@ if action == "toggle_member" and gid:
 print()
 print(">>Groups")
 for g in m.get_groups():
-    print(f"`!{g['name']}`!  `[Manage`{m.page_path}/admin/groups.mu`gid={g['id']}|session={token}]")
+    print(f"`!{m.mu(g['name'])}`!  `[Manage`{m.page_path}/admin/groups.mu`gid={g['id']}|session={token}]")
 
 if not m.get_groups():
     print("`F777No groups yet.`f")
@@ -55,7 +55,7 @@ if gid:
     group = m.get_group(gid)
     if group:
         print()
-        print(f">>Members: {group['name']}")
+        print(f">>Members: {m.mu(group['name'])}")
         con = m.get_db()
         users = con.execute("SELECT * FROM users ORDER BY username").fetchall()
         member_ids = {u["id"] for u in con.execute(
@@ -66,7 +66,7 @@ if gid:
             uid = u["id"]
             mark = "`F1a6[x]`f" if uid in member_ids else "`F777[ ]`f"
             toggle = "Remove" if uid in member_ids else "Add"
-            print(f"{mark} {u['username']}  `[{toggle}`{m.page_path}/admin/groups.mu`gid={gid}|action=toggle_member|uid={uid}|session={token}]")
+            print(f"{mark} {m.mu(u['username'])}  `[{toggle}`{m.page_path}/admin/groups.mu`gid={gid}|action=toggle_member|uid={uid}|session={token}]")
 
 print()
 m.print_footer()

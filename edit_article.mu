@@ -35,13 +35,19 @@ if not (can_edit or can_withdraw or can_toggle_breaking or can_toggle_pin):
 action = os.environ.get("var_action", "")
 
 if action == "save" and can_edit:
-    title   = os.environ.get("field_title", "").strip()
-    teaser  = os.environ.get("field_teaser", "").strip()
-    body    = os.environ.get("field_body", "").strip()
-    sources = os.environ.get("field_sources", "").strip()
+    # Prefilled fields carry > and line breaks as › and ⏎ (see m.mu_field);
+    # form_text() restores them, so editing no longer truncates content.
+    title   = m.form_text(os.environ.get("field_title", "")).strip()
+    teaser  = m.form_text(os.environ.get("field_teaser", "")).strip()
+    body    = m.form_text(os.environ.get("field_body", ""), multiline=True).strip()
+    sources = m.form_text(os.environ.get("field_sources", ""), multiline=True).strip()
     author_mode = os.environ.get("var_author", art["author_mode"])
-    author_name = os.environ.get("field_author_name", "").strip() if author_mode == "other" else ""
-    tags_raw = os.environ.get("field_tags", "").strip()
+    if author_mode not in ("self", "other"):
+        author_mode = art["author_mode"]
+    # The form had no author-name field, so saving an article written for
+    # someone else ('other') always wiped the byline; it is prefilled now.
+    author_name = m.form_text(os.environ.get("field_author_name", "")).strip() if author_mode == "other" else ""
+    tags_raw = m.form_text(os.environ.get("field_tags", "")).strip()
     tags = [t for t in tags_raw.split(",")] if tags_raw else []
 
     if not title or not body:
@@ -97,29 +103,36 @@ print()
 
 if can_edit:
     print("*Title:")
-    print(f"`B333`<50|title`{art['title']}>`b")
+    print(f"`B333`<50|title`{m.mu_field(art['title'])}>`b")
     print()
 
     print("Teaser:")
-    print(f"`B333`<50|teaser`{art['teaser']}>`b")
+    print(f"`B333`<50|teaser`{m.mu_field(art['teaser'])}>`b")
     print()
 
     print("*Body:")
-    print(f"`B333`<60|body`{art['body']}>`b")
+    print(f"`B333`<60|body`{m.mu_field(art['body'])}>`b")
+    if "\n" in (art["body"] or ""):
+        print("`F777Line breaks are shown as ⏎ — keep or add them where you want a new line.`f")
     print()
 
     print("Sources:")
-    print(f"`B333`<60|sources`{art['sources']}>`b")
+    print(f"`B333`<60|sources`{m.mu_field(art['sources'])}>`b")
     print()
 
     print("Tags (comma-separated):")
-    print(f"`B333`<40|tags`{tags_current}>`b")
+    print(f"`B333`<40|tags`{m.mu_field(tags_current)}>`b")
     print()
+
+    if art["author_mode"] == "other":
+        print("Author name:")
+        print(f"`B333`<40|author_name`{m.mu_field(art['author_name'])}>`b")
+        print()
 
     print(f"`[Save`{m.page_path}/edit_article.mu`*|id={aid}|action=save|author={art['author_mode']}|session={token}]")
     print()
 else:
-    print(f"`!{art['title']}`!")
+    print(f"`!{m.mu(art['title'])}`!")
     print()
 
 if art["status"] == "published":

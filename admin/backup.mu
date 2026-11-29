@@ -11,7 +11,7 @@ action = os.environ.get("var_action", "")
 is_admin = bool(user["is_admin"])
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Backup & Restore")
+print(f">{m.mu(m.site_name)} — Backup & Restore")
 print(m.nav_bar(user, token, back_url=back))
 
 if action == "export":
@@ -59,7 +59,7 @@ files = m.list_backup_files()
 if not files:
     print("`F777No backup files yet.`f")
 for fname in files:
-    print(f"`!{fname}`!")
+    print(f"`!{m.mu(fname)}`!")
     if m.backup_filename_is_guessable(fname):
         print("`Ff55Old backup with a guessable name (creation time only) — anyone can`f")
         print("`Ff55download it from the public file directory. Delete it.`f")

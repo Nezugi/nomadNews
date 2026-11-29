@@ -30,13 +30,13 @@ if not tag_row or not articles:
     sys.exit()
 
 print()
-print(f">>#{tag_row['name']}")
+print(f">>#{m.mu(tag_row['name'])}")
 print()
 
 for art in articles:
     cat = m.get_category(art["category_id"])
-    print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
-    print(f"`F777by {m.author_display(art)}  ·  {m.fmt_time(art['published_at'])}`f")
+    print(f"{m.category_badge(cat)}  `[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
+    print(f"`F777by {m.mu(m.author_display(art))}  ·  {m.fmt_time(art['published_at'])}`f")
     print()
 
 m.print_footer()

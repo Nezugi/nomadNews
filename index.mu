@@ -19,8 +19,8 @@ if breaking:
     print(f">>{m.breaking_badge()}")
     for art in breaking:
         blurb = art["breaking_headline"] or art["teaser"]
-        print(f"`Ff55●`f `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]  "
-              f"`F777{blurb}`f")
+        print(f"`Ff55●`f `[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]  "
+              f"`F777{m.mu(blurb)}`f")
 
 # ─── Pinned articles ─────────────────────────────────────────────────────────
 pinned = [a for a in m.get_pinned_articles() if a["category_id"] in visible_ids]
@@ -29,9 +29,9 @@ if pinned:
     print(">>Pinned")
     for art in pinned:
         cat = m.get_category(art["category_id"])
-        print(f"`F4af📌`f {m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{m.new_badge(art['published_at'])}")
+        print(f"`F4af📌`f {m.category_badge(cat)}  `[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{m.new_badge(art['published_at'])}")
         if art["teaser"]:
-            print(f"`F777{art['teaser']}`f")
+            print(f"`F777{m.mu(art['teaser'])}`f")
         print()
 
 pinned_ids = {a["id"] for a in pinned}
@@ -45,9 +45,9 @@ if not newest:
 for art in newest:
     cat = m.get_category(art["category_id"])
     pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
-    print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}")
+    print(f"{m.category_badge(cat)}  `[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}")
     if art["teaser"]:
-        print(f"`F777{art['teaser']}`f")
+        print(f"`F777{m.mu(art['teaser'])}`f")
     print(f"`F777({art['views']} views)`f")
     print()
 
@@ -64,10 +64,10 @@ for cat in m.get_visible_categories(user):
     print(m.category_badge(cat))
     for art in cat_articles:
         pin_tag = " `F4af📌`f" if art["id"] in pinned_ids else ""
-        print(f"`[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}  "
+        print(f"`[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f{pin_tag}{m.new_badge(art['published_at'])}  "
               f"`F777({art['views']} views)`f")
         if art["teaser"]:
-            print(f"`F777{art['teaser']}`f")
+            print(f"`F777{m.mu(art['teaser'])}`f")
 
 if not any_category_articles:
     print("`F777No articles yet.`f")

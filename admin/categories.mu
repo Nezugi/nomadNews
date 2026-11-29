@@ -9,7 +9,7 @@ token = os.environ.get("var_session", "")
 user  = m.require_admin(token)
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Categories")
+print(f">{m.mu(m.site_name)} — Categories")
 print(m.nav_bar(user, token, back_url=back))
 
 COLORS = [
@@ -34,8 +34,12 @@ def edit_link(extra=""):
     parts.append(f"session={token}")
     return base + "|".join(parts)
 
-color = os.environ.get("var_color", "").strip() or (existing["color"] if existing else "777")
+# Both come from link parameters and are stored / spliced into Micron
+# commands (`F<color>), so only known-good values are accepted.
+color = m.safe_color(os.environ.get("var_color", "").strip() or (existing["color"] if existing else "777"))
 vis   = os.environ.get("var_vis", "").strip() or (existing["visibility"] if existing else "public")
+if vis not in ("public", "restricted"):
+    vis = "public"
 picking_color = action == "pick_color"
 picking_vis   = action == "pick_vis"
 
@@ -58,9 +62,9 @@ if action == "toggle_group" and cid:
 # ── Save (create or update) ──────────────────────────────────────────────────
 if action == "save":
     try:
-        name = os.environ.get("field_name", "").strip()[:40]
-        desc = os.environ.get("field_description", "").strip()[:200]
-        icon = os.environ.get("field_icon", "").strip()[:2] or "*"
+        name = m.form_text(os.environ.get("field_name", "")).strip()[:40]
+        desc = m.form_text(os.environ.get("field_description", "")).strip()[:200]
+        icon = m.form_text(os.environ.get("field_icon", "")).strip()[:2] or "*"
         slug = os.environ.get("field_slug", "").strip().lower()[:30]
         if not name:
             raise ValueError("Name is required.")
@@ -102,7 +106,7 @@ if picking_vis:
 
 # ── Delete confirmation step ─────────────────────────────────────────────────
 if action == "delete_confirm" and existing:
-    print(f">>Delete '{existing['name']}'?")
+    print(f">>Delete '{m.mu(existing['name'])}'?")
     article_count = m.count_all_articles_in_category(cid)
     if article_count:
         print(f"`F777This category has {article_count} article(s) — pick where to move them, "
@@ -138,18 +142,18 @@ print(">>New Category")
 
 # ── Create/Edit form ──────────────────────────────────────────────────────────
 if existing:
-    print(f">>>Editing: {existing['name']}")
+    print(f">>>Editing: {m.mu(existing['name'])}")
 else:
     print(">>>New Category")
     print("Slug (URL-safe identifier, cannot be changed later):")
     print("`B333`<30|slug`>`b")
 
 print("Name:")
-print(f"`B333`<40|name`{existing['name'] if existing else ''}>`b")
+print(f"`B333`<40|name`{m.mu_field(existing['name']) if existing else ''}>`b")
 print("Description:")
-print(f"`B333`<50|description`{existing['description'] if existing else ''}>`b")
+print(f"`B333`<50|description`{m.mu_field(existing['description']) if existing else ''}>`b")
 print("Icon (1-2 characters):")
-print(f"`B333`<2|icon`{existing['icon'] if existing else '*'}>`b")
+print(f"`B333`<2|icon`{m.mu_field(existing['icon']) if existing else '*'}>`b")
 
 print(f"Color: `F{color}[preview]`f  `[change`{edit_link('action=pick_color')}]")
 vis_label = "Public" if vis == "public" else "Restricted"
@@ -163,7 +167,7 @@ if existing and vis == "restricted":
         gid = g["id"]
         mark = "`F1a6[x]`f" if gid in allowed_ids else "`F777[ ]`f"
         toggle = "Remove" if gid in allowed_ids else "Add"
-        print(f"{mark} {g['name']}  `[{toggle}`{edit_link(f'action=toggle_group|gid={gid}|color={color}|vis={vis}')}]")
+        print(f"{mark} {m.mu(g['name'])}  `[{toggle}`{edit_link(f'action=toggle_group|gid={gid}|color={color}|vis={vis}')}]")
     if not m.get_groups():
         print("`F777No groups exist yet.`f  "
               f"`[Create one`{m.page_path}/admin/groups.mu`session={token}]")

@@ -8,7 +8,7 @@ print("#!c=0")
 token = os.environ.get("var_session", "")
 user  = m.require_admin(token)
 
-print(f">{m.site_name} — Admin")
+print(f">{m.mu(m.site_name)} — Admin")
 print(m.nav_bar(user, token, back_url=f"{m.page_path}/index.mu`session={token}"))
 
 con = m.get_db()

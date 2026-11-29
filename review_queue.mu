@@ -64,7 +64,7 @@ for cat in publish_cats:
     for art in pending:
         found_article = True
         print()
-        print(f"{m.category_badge(cat)}  `!{art['title']}`!  by {m.author_display(art)}")
+        print(f"{m.category_badge(cat)}  `!{m.mu(art['title'])}`!  by {m.mu(m.author_display(art))}")
         print(f"`[View`{m.page_path}/article.mu`id={art['id']}|preview=1|session={token}]  "
               f"`[Publish`{m.page_path}/review_queue.mu`action=publish|id={art['id']}|session={token}]")
         print("Rejection reason (if rejecting):")
@@ -82,9 +82,9 @@ for cat in approve_cats:
         found_app = True
         applicant = m.get_user_by_id(app["user_id"])
         print()
-        print(f"{m.category_badge(cat)}  `!{applicant['username'] if applicant else '?'}`!")
+        print(f"{m.category_badge(cat)}  `!{m.mu(applicant['username']) if applicant else '?'}`!")
         if app["message"]:
-            print(f"`F777{app['message']}`f")
+            print("`F777" + m.mu_block(app["message"]).replace("\n", "`f\n`F777") + "`f")
         print(f"`[Approve`{m.page_path}/review_queue.mu`action=approve_editor|app={app['id']}|session={token}]  "
               f"`[Reject`{m.page_path}/review_queue.mu`action=reject_editor|app={app['id']}|session={token}]")
 if not found_app:

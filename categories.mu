@@ -26,7 +26,7 @@ address = m.verified_lxmf_address(user)
 for cat in m.get_visible_categories(user):
     print(f"{m.category_badge(cat)}  `[view`{m.page_path}/category.mu`id={cat['id']}|session={token}]")
     if cat["description"]:
-        print(f"`F777{cat['description']}`f")
+        print(f"`F777{m.mu(cat['description'])}`f")
     if user and cat["visibility"] == "public":
         if not address:
             print("`F777Link your LXMF address on your profile to subscribe.`f")

@@ -10,7 +10,7 @@ user   = m.require_admin(token)
 action = os.environ.get("var_action", "")
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Site Protection Limits")
+print(f">{m.mu(m.site_name)} — Site Protection Limits")
 print(m.nav_bar(user, token, back_url=back))
 
 # (settings key, field name, label, unit hint)

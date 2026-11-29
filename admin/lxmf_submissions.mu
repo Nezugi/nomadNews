@@ -10,7 +10,7 @@ user   = m.require_admin(token)
 action = os.environ.get("var_action", "")
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — LXMF Submissions")
+print(f">{m.mu(m.site_name)} — LXMF Submissions")
 print(m.nav_bar(user, token, back_url=back))
 
 if action == "save_password":
@@ -69,13 +69,14 @@ else:
         print("-")
         print(f"`{col}[{row['outcome'].upper()}]`f  `F777{when}`f  `F555{sender_short}...`f")
         title_s = row["title"] or "(no title)"
-        print(f"`F4af{title_s}`f  `F777{row['category_text']}`f")
+        # Title, category text and reason come from anonymous LXMF senders
+        print(f"`F4af{m.mu(title_s)}`f  `F777{m.mu(row['category_text'])}`f")
         if row["matched_user_id"]:
             u = m.get_user_by_id(row["matched_user_id"])
             if u:
-                print(f"`F777Matched account:`f {u['username']}")
+                print(f"`F777Matched account:`f {m.mu(u['username'])}")
         if row["reason"]:
-            print(f"`F555{row['reason']}`f")
+            print(f"`F555{m.mu(row['reason'])}`f")
         if row["article_id"]:
             print(f"`[View article`{m.page_path}/article.mu`id={row['article_id']}|session={token}]")
 

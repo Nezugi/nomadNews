@@ -28,14 +28,14 @@ if not m.can_see_category(user, cat):
     sys.exit()
 
 mode = os.environ.get("var_mode", "link")
-# The path contains Micron's control character (backtick) and a leading ':',
-# which the parser reads as formatting/anchor syntax rather than literal text
-# when displayed as plain copyable text (as opposed to inside a `[label`url]
-# link) — escape it so this page renders the reference correctly.
-article_url = m.escape_micron(f"{m.page_path}/article.mu`id={aid}")
+# The path contains Micron's control character (backtick), which must be
+# shown literally in the copyable text. escape_micron() used to turn it
+# into ' — so the copied reference ("article.mu'id=5") didn't work; mu()
+# escapes it, and the reader sees and copies the real path.
+article_url = m.mu(f"{m.page_path}/article.mu`id={aid}")
 
 print()
-print(f">>Share: {art['title']}")
+print(f">>Share: {m.mu(art['title'])}")
 print()
 
 print(f"`[Link only`{m.page_path}/share.mu`id={aid}|mode=link|session={token}]  "
@@ -45,20 +45,20 @@ print()
 print(">>Text to copy into your message")
 print("`B333")
 if mode == "full":
-    print(f"{art['title']}")
+    print(m.mu(art["title"]))
     print()
     if art["teaser"]:
-        print(art["teaser"])
+        print(m.mu(art["teaser"]))
         print()
-    print(art["body"])
+    print(m.mu_block(art["body"]))
     if art["sources"]:
         print()
         print("Sources:")
-        print(art["sources"])
+        print(m.mu_block(art["sources"]))
 else:
-    print(f"{art['title']}")
+    print(m.mu(art["title"]))
     if art["teaser"]:
-        print(art["teaser"])
+        print(m.mu(art["teaser"]))
     print(article_url)
 print("`b")
 print()
