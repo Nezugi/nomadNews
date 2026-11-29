@@ -35,7 +35,9 @@ for ed in editors:
         print(f"`F777@{ed['username']}`f")
     print(f"`[View Profile`{m.page_path}/profile.mu`uid={ed['id']}|session={token}]")
 
-    cats = m.get_editor_categories(ed)
+    # Same visibility rule as profile.mu: restricted categories' names and
+    # article titles only for viewers who may see those categories.
+    cats = [c for c in m.get_editor_categories(ed) if m.can_see_category(user, c)]
     if cats:
         print(f"`F777Editor for: {', '.join(c['name'] for c in cats)}`f")
 
@@ -45,6 +47,7 @@ for ed in editors:
         ORDER BY published_at DESC LIMIT 10
     """, (ed["id"],)).fetchall()
     con.close()
+    articles = [a for a in articles if m.can_see_category(user, m.get_category(a["category_id"]))]
 
     if articles:
         for art in articles:

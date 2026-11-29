@@ -17,7 +17,13 @@ con = m.get_db()
 tag_row = con.execute("SELECT * FROM tags WHERE id=?", (tid,)).fetchone()
 con.close()
 
-if not tag_row:
+visible_ids = {c["id"] for c in m.get_visible_categories(user)}
+articles = [a for a in m.get_articles_by_tag(tid) if a["category_id"] in visible_ids] if tag_row else []
+
+# A tag without any article this viewer may see is treated as not existing
+# — otherwise enumerating tag ids revealed the names of tags used only in
+# restricted categories or on unpublished submissions.
+if not tag_row or not articles:
     print()
     m.error("Tag not found.")
     m.print_footer()
@@ -27,11 +33,6 @@ print()
 print(f">>#{tag_row['name']}")
 print()
 
-visible_ids = {c["id"] for c in m.get_visible_categories(user)}
-articles = [a for a in m.get_articles_by_tag(tid) if a["category_id"] in visible_ids]
-
-if not articles:
-    print("`F777No articles with this tag.`f")
 for art in articles:
     cat = m.get_category(art["category_id"])
     print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")

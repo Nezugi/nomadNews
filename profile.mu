@@ -46,7 +46,9 @@ if profile_user["lxmf_address"]:
     print(f"`F4afLXMF:`f {m.lxmf_link(profile_user['lxmf_address'])}")
     print()
 
-editor_cats = m.get_editor_categories(profile_user)
+# Only categories / articles the VIEWER may see — a profile must not reveal
+# restricted categories' names or article titles to outsiders.
+editor_cats = [c for c in m.get_editor_categories(profile_user) if m.can_see_category(user, c)]
 if editor_cats:
     print(f"`F777Editor for: {', '.join(c['name'] for c in editor_cats)}`f")
     print()
@@ -58,6 +60,7 @@ articles = con.execute("""
     ORDER BY published_at DESC LIMIT 50
 """, (profile_user["id"],)).fetchall()
 con.close()
+articles = [a for a in articles if m.can_see_category(user, m.get_category(a["category_id"]))]
 if not articles:
     print("`F777No published articles yet.`f")
 for art in articles:

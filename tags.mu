@@ -11,7 +11,7 @@ m.print_header("Tags")
 print(m.nav_bar(user, token))
 print()
 
-tags = [t for t in m.get_all_tags() if t["article_count"] > 0]
+tags = m.get_visible_tags(user)
 if not tags:
     print("`F777No tags yet.`f")
 for t in tags:
