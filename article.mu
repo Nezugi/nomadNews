@@ -243,6 +243,7 @@ COMMENT_MAX_INDENT = 6
 
 
 def render_comment(cid, depth):
+    """Prints ONE comment; render_thread() walks the tree."""
     c = by_id[cid]
     print(">" * (COMMENT_BASE_DEPTH + min(depth, COMMENT_MAX_INDENT)))
     if c["is_deleted"]:
@@ -277,16 +278,30 @@ def render_comment(cid, depth):
             print(f"  `[Delete`{m.page_path}/article.mu`id={aid}|action=delete_comment|cid={cid}|session={token}]", end="")
         print()
         print()
-    for child_id in children.get(cid, []):
-        render_comment(child_id, depth + 1)
+
+
+def render_thread(root_ids):
+    """Depth-first, same order as before, but with an explicit stack instead
+    of recursion: a reply chain ~1000 levels deep (5 replies a minute is
+    enough to build one in a few hours) hit Python's recursion limit and
+    made the article page crash for everyone."""
+    stack = [(cid, 0) for cid in reversed(root_ids)]
+    seen = set()
+    while stack:
+        cid, depth = stack.pop()
+        if cid in seen:
+            continue
+        seen.add(cid)
+        render_comment(cid, depth)
+        for child_id in reversed(children.get(cid, [])):
+            stack.append((child_id, depth + 1))
 
 
 top_level = children.get(None, [])
 if not top_level:
     print("`F777No comments yet.`f")
     print()
-for cid in top_level:
-    render_comment(cid, 0)
+render_thread(top_level)
 if top_level:
     print(">" * COMMENT_BASE_DEPTH)   # back to the comments section's own depth
 

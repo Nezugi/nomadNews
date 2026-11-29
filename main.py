@@ -5,6 +5,7 @@
 
 import sqlite3
 import hashlib
+import hmac
 import secrets
 import os
 import json
@@ -388,7 +389,8 @@ def hash_password(password, salt=None):
 
 def check_password(password, pw_hash, pw_salt):
     h, _ = hash_password(password, pw_salt)
-    return h == pw_hash
+    # constant-time comparison: == stops at the first differing character
+    return hmac.compare_digest(h, pw_hash or "")
 
 
 # ─────────────────────────────────────────────
@@ -2719,7 +2721,11 @@ def search_articles(user, query, limit=50):
     visible_ids = {c["id"] for c in get_visible_categories(user)}
     if not visible_ids:
         return []
-    like = f"%{query}%"
+    # % and _ in the query are literal characters, not LIKE wildcards
+    # ("100%" used to match everything starting with "100"); and the query
+    # gets the same backtick replacement stored text got when it was saved.
+    q = escape_micron(query).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    like = f"%{q}%"
     con = get_db()
     placeholders = ",".join("?" * len(visible_ids))
     rows = con.execute(f"""
@@ -2728,7 +2734,7 @@ def search_articles(user, query, limit=50):
         LEFT JOIN tags t ON t.id=at.tag_id
         WHERE a.status='published' AND (a.publish_at IS NULL OR a.publish_at <= ?)
         AND a.category_id IN ({placeholders})
-        AND (a.title LIKE ? OR a.body LIKE ? OR t.name LIKE ?)
+        AND (a.title LIKE ? ESCAPE '\\' OR a.body LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')
         ORDER BY a.published_at DESC LIMIT ?
     """, [_now(), *visible_ids, like, like, like, limit]).fetchall()
     con.close()
@@ -2981,6 +2987,21 @@ def secure_delete_file(path):
         pass
 
 
+def _checkpoint_truncate_wal(con, attempts=20, delay=0.25):
+    """PRAGMA wal_checkpoint(TRUNCATE) until it reports success (busy=0).
+    Returns True when the WAL file was checkpointed and truncated."""
+    import time
+    for _ in range(attempts):
+        try:
+            busy, _log, _done = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except sqlite3.OperationalError:
+            busy = 1
+        if busy == 0:
+            return True
+        time.sleep(delay)
+    return False
+
+
 def perform_full_wipe(notice_text):
     """Irreversibly destroys every row in every table and every file under
     files_path, then recreates the bare minimum needed for the site to
@@ -3037,6 +3058,18 @@ def perform_full_wipe(notice_text):
             notice_text[:150], now
         ))
         con.commit()
+        # The database runs in WAL mode. When the last connection closes,
+        # SQLite folds the WAL back in and deletes it — but on a live node
+        # another process (the LXMF bot, a concurrent page request) usually
+        # still has the database open, and then every page the deletes and
+        # VACUUM touched stays readable in news.db-wal (tested: thousands of
+        # copies of wiped article text). A TRUNCATE checkpoint copies the
+        # WAL into the (already scrubbed) main file and cuts the WAL to zero
+        # bytes; it has to wait for readers, hence the retries.
+        if not _checkpoint_truncate_wal(con):
+            return True, ("Wipe complete, but the database write-ahead log could not be "
+                          "truncated (busy) — stop nomadNews and the LXMF bot so SQLite can "
+                          "clear it.")
         return True, "Wipe complete."
     except Exception as e:
         try:
