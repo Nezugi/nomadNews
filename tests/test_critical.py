@@ -225,7 +225,7 @@ class BackupTests(SandboxCase):
     def test_lxmf_backup_writes_no_file(self):
         bot = self.load_bot()
         con = self.m.get_db()
-        con.execute("UPDATE users SET lxmf_address=? WHERE id=?", ("1" * 32, self.s["admin_uid"]))
+        con.execute("UPDATE users SET lxmf_address=?, lxmf_verified=1 WHERE id=?", ("1" * 32, self.s["admin_uid"]))
         con.commit()
         con.close()
         os.makedirs(self.m.files_path, exist_ok=True)
@@ -370,7 +370,7 @@ class SignatureTests(SandboxCase):
     def test_spoofed_sender_cannot_submit_as_user(self):
         addr = "6" * 32
         con = self.m.get_db()
-        con.execute("UPDATE users SET lxmf_address=? WHERE id=?", (addr, self.s["editor_uid"]))
+        con.execute("UPDATE users SET lxmf_address=?, lxmf_verified=1 WHERE id=?", (addr, self.s["editor_uid"]))
         con.commit()
         con.close()
         before = self.count("SELECT COUNT(*) FROM articles")

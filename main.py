@@ -281,9 +281,36 @@ def init_db():
     # "not mirrored, compute live from comment_votes" (see get_comment_score()).
     _migrate_column(c, "comments", "author_name", "TEXT DEFAULT ''")
     _migrate_column(c, "comments", "score", "INTEGER DEFAULT NULL")
+    # LXMF address linking: an address only counts once its owner proved
+    # control of it by sending the profile's one-time code from it (see
+    # link_lxmf_address()).
+    _migrate_column(c, "users", "lxmf_verified", "INTEGER DEFAULT 0")
+    _migrate_column(c, "users", "lxmf_verify_code", "TEXT DEFAULT ''")
+    _migrate_column(c, "users", "lxmf_verify_code_at", "TEXT DEFAULT NULL")
+    con.commit()
+    _migrate_lxmf_addresses_v1(c)
     con.commit()
 
     con.close()
+
+
+def _migrate_lxmf_addresses_v1(cursor):
+    """One-time cleanup of the former free-text profile field. Values that
+    aren't a 32-hex address could never have matched an LXMF sender (and
+    could carry Micron markup into the profile page), so they're cleared;
+    valid ones are normalized and kept, but stay UNVERIFIED — nothing ever
+    proved the account owner controls that address, so it's ignored for
+    BACKUP rights, submission attribution and web subscriptions until the
+    owner links it via VERIFY (their profile shows how)."""
+    flag = "schema_lxmf_address_v1"
+    if cursor.execute("SELECT 1 FROM settings WHERE key=?", (flag,)).fetchone():
+        return
+    cursor.execute("UPDATE users SET lxmf_verified=0")
+    rows = cursor.execute("SELECT id, lxmf_address FROM users WHERE lxmf_address != ''").fetchall()
+    for r in rows:
+        norm = normalize_lxmf_address(r[1])
+        cursor.execute("UPDATE users SET lxmf_address=?, lxmf_verified=0 WHERE id=?", (norm or "", r[0]))
+    cursor.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?, '1')", (flag,))
 
 
 def _migrate_column(cursor, table, column, col_def):
@@ -815,6 +842,10 @@ LIMIT_DEFAULTS = {
     "max_total_votes":             200000,
     "max_total_users":             5000,   # sitewide hard cap, new registrations blocked once reached
     "max_total_subscriptions":     20000,  # sitewide hard cap, new SUBSCRIBEs blocked once reached
+    "rl_lxmf_verify_count":        5,      # VERIFY attempts per window, per sender
+    "rl_lxmf_verify_window":       3600,
+    "rl_lxmf_verify_global_count": 60,     # VERIFY attempts per window, sitewide
+    "rl_lxmf_verify_global_window": 3600,
 }
 
 
@@ -1110,15 +1141,19 @@ def get_user_by_id(user_id):
 
 
 def find_user_by_lxmf_address(hex_address):
-    """Case-insensitive match against the free-text lxmf_address profile
-    field, so a known LXMF sender's article submission can be attributed
-    to their real account instead of the anonymous fallback."""
-    hex_address = (hex_address or "").strip().lower()
+    """The account whose VERIFIED linked LXMF address this is, so a known
+    sender's submissions are attributed to their real account and BACKUP
+    rights can be checked. Unverified addresses never match: before
+    linking required proof, anyone could put someone else's (publicly
+    shown) address on their own profile and have that person's LXMF
+    submissions appear under their name."""
+    hex_address = normalize_lxmf_address(hex_address)
     if not hex_address:
         return None
     con = get_db()
     row = con.execute(
-        "SELECT * FROM users WHERE LOWER(lxmf_address)=?", (hex_address,)
+        "SELECT * FROM users WHERE lxmf_address=? AND lxmf_verified=1 ORDER BY id LIMIT 1",
+        (hex_address,)
     ).fetchone()
     con.close()
     return row
@@ -1149,12 +1184,122 @@ def get_or_create_lxmf_fallback_user():
     return user_id
 
 
-def update_profile(user_id, display_name, bio, lxmf_address):
+def update_profile(user_id, display_name, bio):
+    """The LXMF address is no longer a free-text profile field — it is set
+    only by link_lxmf_address() once ownership is proven."""
     con = get_db()
     con.execute(
-        "UPDATE users SET display_name=?, bio=?, lxmf_address=? WHERE id=?",
-        (escape_micron(display_name), escape_micron(bio), lxmf_address, user_id)
+        "UPDATE users SET display_name=?, bio=? WHERE id=?",
+        (escape_micron(display_name), escape_micron(bio), user_id)
     )
+    con.commit()
+    con.close()
+
+
+# ─────────────────────────────────────────────
+# LXMF address linking (proof of ownership)
+# ─────────────────────────────────────────────
+# Flow: the user's own profile page shows a one-time code; they send
+# "VERIFY/-/<code>" from their LXMF client to the bot; the bot links the
+# address the (signature-verified, see lxmf_bot.message_is_authentic)
+# message came from. No address is ever typed in, so there's nothing to
+# validate or mistype (destination address vs. identity hash) and no way
+# to claim an address you don't control.
+#
+# Reverse risk: someone guessing ANOTHER user's code from their own
+# address would get their address linked to that account (incl. its
+# BACKUP rights). Hence 64-bit random codes, 24 h lifetime, single use, a
+# per-sender and a sitewide attempt limit — and the code is only ever shown
+# on the owner's own profile page.
+LXMF_VERIFY_CODE_TTL_HOURS = 24
+
+
+def normalize_lxmf_address(raw):
+    """32-hex LXMF address in lowercase, '' for empty input, None if
+    invalid. Tolerates the <...> brackets and separators clients add."""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    cleaned = re.sub(r"[<>:\s]", "", raw).lower()
+    if len(cleaned) == 32 and all(c in "0123456789abcdef" for c in cleaned):
+        return cleaned
+    return None
+
+
+def verified_lxmf_address(user):
+    """The user's linked address if it is verified, else ''."""
+    if not user or not user["lxmf_verified"]:
+        return ""
+    return normalize_lxmf_address(user["lxmf_address"]) or ""
+
+
+def get_lxmf_verify_code(user_id, renew=False):
+    """The user's current linking code; a new one if none exists, it
+    expired, or renew=True."""
+    con = get_db()
+    row = con.execute("SELECT lxmf_verify_code, lxmf_verify_code_at FROM users WHERE id=?",
+                      (user_id,)).fetchone()
+    code = row["lxmf_verify_code"] if row else ""
+    created = None
+    if row and row["lxmf_verify_code_at"]:
+        try:
+            created = datetime.strptime(row["lxmf_verify_code_at"][:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            created = None
+    expired = created is None or _dt_now() - created > timedelta(hours=LXMF_VERIFY_CODE_TTL_HOURS)
+    if renew or not code or expired:
+        code = secrets.token_hex(8)
+        con.execute("UPDATE users SET lxmf_verify_code=?, lxmf_verify_code_at=? WHERE id=?",
+                    (code, _now(), user_id))
+        con.commit()
+    con.close()
+    return code
+
+
+def lxmf_verify_rate_ok(sender_hash):
+    return (_rate_limit_ok(f"verify:{sender_hash}", "lxmf_verify",
+                           get_limit("rl_lxmf_verify_count"), get_limit("rl_lxmf_verify_window"))
+            and _rate_limit_ok("global", "lxmf_verify",
+                               get_limit("rl_lxmf_verify_global_count"),
+                               get_limit("rl_lxmf_verify_global_window")))
+
+
+def record_lxmf_verify_attempt(sender_hash):
+    _record_action(f"verify:{sender_hash}", "lxmf_verify")
+    _record_action("global", "lxmf_verify")
+
+
+def link_lxmf_address(sender_hex, code):
+    """Links sender_hex to the account whose valid code this is. The
+    address can be linked to one account only: linking it elsewhere
+    removes it from any other account (the sender just proved they control
+    it). Returns (ok, message for the LXMF reply)."""
+    address = normalize_lxmf_address(sender_hex)
+    code = (code or "").strip().lower()
+    if not address or not re.fullmatch(r"[0-9a-f]{16}", code):
+        return False, "That isn't a valid verification code. Copy it exactly from your profile page."
+    cutoff = (_dt_now() - timedelta(hours=LXMF_VERIFY_CODE_TTL_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
+    con = get_db()
+    user = con.execute(
+        "SELECT id, username FROM users WHERE lxmf_verify_code=? AND lxmf_verify_code_at >= ?",
+        (code, cutoff)
+    ).fetchone()
+    if not user:
+        con.close()
+        return False, ("Unknown or expired verification code. Open your profile page "
+                       "for a current one (codes are valid 24 hours and work once).")
+    con.execute("UPDATE users SET lxmf_address='', lxmf_verified=0 WHERE lxmf_address=? AND id!=?",
+                (address, user["id"]))
+    con.execute("UPDATE users SET lxmf_address=?, lxmf_verified=1, lxmf_verify_code='', "
+                "lxmf_verify_code_at=NULL WHERE id=?", (address, user["id"]))
+    con.commit()
+    con.close()
+    return True, f"Done — this LXMF address is now linked to the nomadNews account '{user['username']}'."
+
+
+def unlink_lxmf_address(user_id):
+    con = get_db()
+    con.execute("UPDATE users SET lxmf_address='', lxmf_verified=0 WHERE id=?", (user_id,))
     con.commit()
     con.close()
 
@@ -1742,9 +1887,9 @@ def web_subscribe_toggle(user, category_id, subscribe):
     (public categories only, same rate limit/capacity), just keyed by the
     logged-in user's profile lxmf_address instead of a live LXMF sender
     hash. Returns (ok, message)."""
-    address = (user["lxmf_address"] or "").strip().lower()
+    address = verified_lxmf_address(user)
     if not address:
-        return False, "Set your LXMF address on your profile first."
+        return False, "Link your LXMF address on your profile first."
     category = get_category(category_id)
     if not category or category["visibility"] != "public":
         return False, "That category can't be subscribed to."
@@ -2656,7 +2801,7 @@ SENSITIVE_SETTINGS_KEYS = {
 # node's public download directory, so none of this belongs in it; and on
 # restore, the live values of these keys are kept rather than overwritten
 # by whatever the file says.
-BACKUP_EXCLUDED_SETTING_PREFIXES = ("wipe_", "mirror_", "lxmf_", "digest_last_", "digest_force")
+BACKUP_EXCLUDED_SETTING_PREFIXES = ("wipe_", "mirror_", "lxmf_", "digest_last_", "digest_force", "schema_")
 
 
 def _backup_excludes_setting(key):

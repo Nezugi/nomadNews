@@ -26,10 +26,14 @@ action  = os.environ.get("var_action", "")
 if is_self and action == "save":
     display_name = os.environ.get("field_display_name", "").strip()
     bio          = os.environ.get("field_bio", "").strip()
-    lxmf         = os.environ.get("field_lxmf", "").strip()
-    m.update_profile(profile_user["id"], display_name, bio, lxmf)
+    m.update_profile(profile_user["id"], display_name, bio)
     profile_user = m.get_user_by_id(profile_user["id"])
     m.success("Profile updated.")
+
+if is_self and action == "unlink_lxmf":
+    m.unlink_lxmf_address(profile_user["id"])
+    profile_user = m.get_user_by_id(profile_user["id"])
+    m.success("LXMF address unlinked.")
 
 print()
 title = profile_user["editor_title"] if profile_user["editor_title"] else profile_user["username"]
@@ -42,8 +46,10 @@ if profile_user["bio"]:
     print(profile_user["bio"])
     print()
 
-if profile_user["lxmf_address"]:
-    print(f"`F4afLXMF:`f {m.lxmf_link(profile_user['lxmf_address'])}")
+# Only a verified (owner-proven) address is ever shown or used.
+linked_address = m.verified_lxmf_address(profile_user)
+if linked_address:
+    print(f"`F4afLXMF:`f {m.lxmf_link(linked_address)}")
     print()
 
 # Only categories / articles the VIEWER may see — a profile must not reveal
@@ -74,8 +80,31 @@ if is_self:
     print(f"`B333`<40|display_name`{profile_user['display_name']}>`b")
     print("Bio:")
     print(f"`B333`<50|bio`{profile_user['bio']}>`b")
-    print("LXMF Address (optional, shown publicly if set):")
-    print(f"`B333`<32|lxmf`{profile_user['lxmf_address']}>`b")
     print(f"`[Save`{m.page_path}/profile.mu`*|uid={profile_user['id']}|action=save|session={token}]")
+
+    print()
+    print(">>LXMF Address")
+    if linked_address:
+        print(f"Linked: {m.lxmf_link(linked_address)}  `F4a4(verified, shown publicly)`f")
+        print(f"`[Unlink`{m.page_path}/profile.mu`uid={profile_user['id']}|action=unlink_lxmf|session={token}]")
+    else:
+        print("`F777None linked. A linked address lets you subscribe to categories here, gets your")
+        print("`F777LXMF submissions credited to this account, and is needed for LXMF backups.`f")
+        legacy = m.normalize_lxmf_address(profile_user["lxmf_address"])
+        if legacy:
+            print(f"`Fca4Previously entered, not verified (not used): {legacy}`f")
+    code = m.get_lxmf_verify_code(profile_user["id"], renew=(action == "new_lxmf_code"))
+    bot_address = m.get_setting("lxmf_bot_address", "")
+    print()
+    print("To link (or change) it, send this exact message from your LXMF client")
+    if bot_address:
+        print(f"to {m.lxmf_link(bot_address)}:")
+    else:
+        print("to the nomadNews LXMF bot (it isn't running yet — ask the admin):")
+    print(f"`!VERIFY/-/{code}`!")
+    print(f"`F777The address you send it from gets linked. The code is valid "
+          f"{m.LXMF_VERIFY_CODE_TTL_HOURS} hours and works once.`f")
+    print(f"`F777Keep it to yourself — whoever sends it links THEIR address to your account.`f")
+    print(f"`[New code`{m.page_path}/profile.mu`uid={profile_user['id']}|action=new_lxmf_code|session={token}]")
 
 m.print_footer()

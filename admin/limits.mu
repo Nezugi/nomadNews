@@ -75,6 +75,12 @@ GROUPS = [
         ("rl_sitewide_views_per_min", "rl_sitewide_views_per_min",
          "Max article view requests per minute, sitewide (main load guard)", ""),
     ]),
+    ("LXMF Address Linking (VERIFY codes)", [
+        ("rl_lxmf_verify_count",         "rl_lxmf_verify_count",         "Max attempts per sender, per window", ""),
+        ("rl_lxmf_verify_window",        "rl_lxmf_verify_window",        "Per-sender window length", "seconds"),
+        ("rl_lxmf_verify_global_count",  "rl_lxmf_verify_global_count",  "Max attempts sitewide, per window", ""),
+        ("rl_lxmf_verify_global_window", "rl_lxmf_verify_global_window", "Sitewide window length", "seconds"),
+    ]),
 ]
 
 ALL_KEYS = [key for _, fields in GROUPS for key, _, _, _ in fields]

@@ -117,6 +117,17 @@ def make_teaser(body, max_len=150):
     return cut + "…"
 
 
+def handle_verify(code, sender_hex):
+    """VERIFY/-/<code>: links the sending address to the account whose
+    profile shows that code. Only reachable with a validated signature
+    (lxmf_delivery), so sender_hex really is the address being linked."""
+    if not m.lxmf_verify_rate_ok(sender_hex):
+        return "Too many verification attempts. Please wait a while and try again."
+    m.record_lxmf_verify_attempt(sender_hex)
+    _ok, message = m.link_lxmf_address(sender_hex, code)
+    return message
+
+
 def handle_backup_request(sender_hex):
     """Handles a "BACKUP" command message. Requires the sender's LXMF
     address to match an account that's an admin or has can_manage_backup —
@@ -125,12 +136,9 @@ def handle_backup_request(sender_hex):
     matched_user = m.find_user_by_lxmf_address(sender_hex)
     if not matched_user:
         return (f"No nomadNews account has this LXMF address linked: {sender_hex}\n"
-                 "Note this is your LXMF *destination* address, not your node "
-                 "identity hash used for login — they're different values "
-                 "even though they come from the same identity. Copy the "
-                 "address above into the \"LXMF address\" field on your "
-                 "nomadNews profile page, then ask an admin to grant you "
-                 "backup access if you don't already have it.")
+                 "Open your nomadNews profile page and send the VERIFY message "
+                 "shown there from this LXMF client to link it, then ask an "
+                 "admin to grant you backup access if you don't already have it.")
     if not (matched_user["is_admin"] or m.can_manage_backup(matched_user)):
         return "You don't have permission to request backups."
     if not m.lxmf_backup_rate_ok(matched_user["id"]):
@@ -243,6 +251,7 @@ def handle_wipe_step2(pw2_candidate, notice_text, sender_hex):
 SUBSCRIBE_PREFIX = "SUBSCRIBE" + FIELD_SEP
 UNSUBSCRIBE_PREFIX = "UNSUBSCRIBE" + FIELD_SEP
 LATEST_PREFIX = "LATEST" + FIELD_SEP
+VERIFY_PREFIX = "VERIFY" + FIELD_SEP
 
 # Fixed, hand-written text — deliberately NOT generated from the actual
 # command list, so BACKUP/WIPE/MIRROR_EXPORT can never accidentally end up
@@ -259,6 +268,8 @@ HELP_TEXT = (
     f"Unsubscribe from one category:\n  UNSUBSCRIBE{FIELD_SEP}<category>\n\n"
     f"Unsubscribe from everything:\n  UNSUBSCRIBE\n\n"
     f"List your current subscriptions:\n  SUBSCRIPTIONS\n\n"
+    f"Link this LXMF address to your nomadNews account (code from your profile page):\n"
+    f"  VERIFY{FIELD_SEP}<code>\n\n"
     f"Show this help text:\n  HELP"
 )
 
@@ -365,6 +376,9 @@ def process_message(content, sender_hash):
 
     if content.upper() == "BACKUP":
         return handle_backup_request(sender_hex)
+
+    if content.upper().startswith(VERIFY_PREFIX):
+        return handle_verify(content[len(VERIFY_PREFIX):].strip(), sender_hex)
 
     # Subscriptions/help work regardless of mirror mode — they never create
     # local content that a mirror sync would silently overwrite.

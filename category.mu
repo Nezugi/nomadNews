@@ -39,9 +39,9 @@ print(m.category_badge(cat))
 if cat["description"]:
     print(f"`F777{cat['description']}`f")
 if user and cat["visibility"] == "public":
-    address = (user["lxmf_address"] or "").strip().lower()
+    address = m.verified_lxmf_address(user)
     if not address:
-        print("`F777Set your LXMF address in your profile to subscribe.`f")
+        print("`F777Link your LXMF address on your profile to subscribe.`f")
     elif m.is_subscribed(address, cat["id"]):
         print(f"`[Unsubscribe`{m.page_path}/category.mu`id={cid}|action=web_unsubscribe|session={token}]")
     else:
