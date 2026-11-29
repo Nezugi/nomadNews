@@ -83,34 +83,34 @@ if breaking_notice:
     print()
 
 print(f"{m.category_badge(cat)}")
-print(f">>`!{art['title']}`!")
+print(f">>`!{m.mu(art['title'])}`!")
 if art["is_breaking"]:
     print(m.breaking_badge())
 print()
 if art["author_mode"] == "self":
     submitter = m.get_user_by_id(art["submitted_by"])
-    byline = m.profile_link(m.author_display(art), submitter["id"], token) if submitter else m.author_display(art)
+    byline = m.profile_link(m.author_display(art), submitter["id"], token) if submitter else m.mu(m.author_display(art))
 else:
-    byline = art["author_name"]
+    byline = m.mu(art["author_name"])
 print(f"`F777By `f{byline}`F777  ·  {m.fmt_time(art['published_at'] or art['created_at'])}  ·  {art['views']} views`f")
 if art["edited_at"]:
     editor = m.get_user_by_id(art["edited_by"]) if art["edited_by"] else None
     editor_name = (editor["editor_title"] or editor["username"]) if editor else "an editor"
-    print(f"`F555Last edited {m.fmt_time(art['edited_at'])} by {editor_name}`f")
+    print(f"`F555Last edited {m.fmt_time(art['edited_at'])} by {m.mu(editor_name)}`f")
 print()
 
-for line in art["body"].split("\n"):
+for line in m.mu_lines(art["body"]):
     print(line)
 print()
 
 tags = m.get_article_tags(aid)
 if tags:
-    print(" ".join(f"`[#{t['name']}`{m.page_path}/tag.mu`id={t['id']}|session={token}]" for t in tags))
+    print(" ".join(f"`[#{m.mu_label(t['name'])}`{m.page_path}/tag.mu`id={t['id']}|session={token}]" for t in tags))
     print()
 
 if art["sources"]:
     print(">>Sources")
-    for line in art["sources"].split("\n"):
+    for line in m.mu_lines(art["sources"]):
         if line.strip():
             print(f"`F777{line}`f")
     print()
@@ -150,9 +150,9 @@ if user and m.can_create_list(user):
     else:
         for lst in user_lists:
             if m.is_in_list(lst["id"], aid):
-                print(f"`F1a6✓ {lst['name']}`f")
+                print(f"`F1a6✓ {m.mu(lst['name'])}`f")
             else:
-                print(f"`[+ {lst['name']}`{m.page_path}/article.mu`id={aid}|action=add_to_list|lid={lst['id']}|session={token}]")
+                print(f"`[+ {m.mu_label(lst['name'])}`{m.page_path}/article.mu`id={aid}|action=add_to_list|lid={lst['id']}|session={token}]")
     print()
 
 # ─── Comments ─────────────────────────────────────────────────────────────────
@@ -232,18 +232,28 @@ for c in all_comments:
     children.setdefault(c["parent_id"], []).append(c["id"])
 
 
+# Replies are indented with Micron section depth (a line of only ">"
+# characters), never with leading spaces: some clients swallow a Micron
+# command that follows leading whitespace, which broke the bold author name
+# and the vote links of every nested reply. The comments section itself sits
+# at depth 2 (">>Comments"); visual nesting is capped so deep threads stay
+# readable on narrow terminals.
+COMMENT_BASE_DEPTH = 2
+COMMENT_MAX_INDENT = 6
+
+
 def render_comment(cid, depth):
     c = by_id[cid]
-    indent = "  " * depth
+    print(">" * (COMMENT_BASE_DEPTH + min(depth, COMMENT_MAX_INDENT)))
     if c["is_deleted"]:
-        print(f"{indent}`F777[deleted]`f")
+        print(f"`F777[deleted]`f")
         print()
     else:
         aname = m.comment_author_display(c)
         score = m.get_comment_score(cid)
-        print(f"{indent}`!{aname}`!  `F777{m.fmt_time(c['created_at'])}`f")
-        for line in c["body"].split("\n"):
-            print(f"{indent}{line}")
+        print(f"`!{m.mu(aname)}`!  `F777{m.fmt_time(c['created_at'])}`f")
+        for line in m.mu_lines(c["body"]):
+            print(f"{line}")
         if user and m.can_vote(user) and not mirror_active:
             my_vote = m.get_user_vote(cid, user["id"])
             # Color wraps the whole link from *outside* its `[label`url]
@@ -258,9 +268,9 @@ def render_comment(cid, depth):
                 up_link = f"`F1a6{up_link}`f"
             if my_vote == -1:
                 down_link = f"`Ff55{down_link}`f"
-            print(f"{indent}{up_link}  {score}  {down_link}", end="")
+            print(f"{up_link}  {score}  {down_link}", end="")
         else:
-            print(f"{indent}score: {score}", end="")
+            print(f"score: {score}", end="")
         if user and m.can_comment(user) and not mirror_active:
             print(f"  `[Reply`{m.page_path}/article.mu`id={aid}|reply={cid}|session={token}]", end="")
         if user and not mirror_active and (c["user_id"] == user["id"] or m.can_moderate_comments(user, cat["id"])):
@@ -277,6 +287,8 @@ if not top_level:
     print()
 for cid in top_level:
     render_comment(cid, 0)
+if top_level:
+    print(">" * COMMENT_BASE_DEPTH)   # back to the comments section's own depth
 
 if mirror_active:
     print("`F777This is a read-only mirror — commenting is disabled here.`f")

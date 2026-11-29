@@ -27,6 +27,8 @@ if not writable_cats:
 
 category_id = os.environ.get("var_category", "").strip()
 author_mode = os.environ.get("var_author", "").strip()
+if author_mode not in ("self", "other"):
+    author_mode = ""          # anything else: ask again (step 2)
 action      = os.environ.get("var_action", "")
 
 def nav_link(extra=""):

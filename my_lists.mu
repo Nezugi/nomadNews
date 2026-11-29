@@ -39,7 +39,7 @@ if not lists:
     print("`F777You haven't created any lists yet.`f")
 for lst in lists:
     count = len(m.get_list_items(lst["id"]))
-    print(f"`[{lst['name']}`{m.page_path}/list.mu`id={lst['id']}|session={token}]`f  `F777({count} articles)`f  "
+    print(f"`[{m.mu_label(lst['name'])}`{m.page_path}/list.mu`id={lst['id']}|session={token}]`f  `F777({count} articles)`f  "
           f"`[Delete`{m.page_path}/my_lists.mu`action=delete|lid={lst['id']}|session={token}]")
 
 print()

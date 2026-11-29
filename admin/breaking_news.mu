@@ -10,7 +10,7 @@ user   = m.require_admin(token)
 action = os.environ.get("var_action", "")
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Breaking News")
+print(f">{m.mu(m.site_name)} — Breaking News")
 print(m.nav_bar(user, token, back_url=back))
 
 if action == "unset":
@@ -27,9 +27,9 @@ if not active:
     print("`F777None active.`f")
 for art in active:
     cat = m.get_category(art["category_id"])
-    print(f"{m.category_badge(cat)}  `!{art['title']}`!  `F777(since {m.fmt_time(art['breaking_set_at'])})`f")
+    print(f"{m.category_badge(cat)}  `!{m.mu(art['title'])}`!  `F777(since {m.fmt_time(art['breaking_set_at'])})`f")
     if art["breaking_headline"]:
-        print(f"`F777{art['breaking_headline']}`f")
+        print(f"`F777{m.mu(art['breaking_headline'])}`f")
     print(f"`[Remove`{m.page_path}/admin/breaking_news.mu`action=unset|id={art['id']}|session={token}]")
     print()
 

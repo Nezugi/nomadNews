@@ -10,7 +10,7 @@ user   = m.require_admin(token)
 action = os.environ.get("var_action", "")
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Mirror Settings")
+print(f">{m.mu(m.site_name)} — Mirror Settings")
 print(m.nav_bar(user, token, back_url=back))
 
 # ─── Origin role: let other sites mirror this one ──────────────────────────
@@ -89,7 +89,7 @@ if m.mirror_is_enabled():
     origin_name  = m.get_setting(m.MIRROR_ORIGIN_SITE_NAME_KEY, "") or "(unknown until first sync)"
     last_sync    = m.get_setting(m.MIRROR_LAST_SYNC_AT_KEY, "")
     last_attempt = m.get_setting(m.MIRROR_LAST_ATTEMPT_AT_KEY, "")
-    print(f"`Ff55ACTIVE`f — mirroring {origin_name}")
+    print(f"`Ff55ACTIVE`f — mirroring {m.mu(origin_name)}")
     print(f"`F777Last successful sync: {m.fmt_time(last_sync) if last_sync else 'never yet'}`f")
     print(f"`F777Last sync attempt:    {m.fmt_time(last_attempt) if last_attempt else 'never yet'}`f")
     print()
@@ -109,7 +109,7 @@ print("fresh content from the origin on the interval below (requires")
 print("lxmf_bot.py to actually be running).`f")
 print()
 print("Origin's LXMF bot address:")
-print(f"`B333`<40|mirror_origin_address`{m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, '')}>`b")
+print(f"`B333`<40|mirror_origin_address`{m.mu_field(m.get_setting(m.MIRROR_ORIGIN_ADDRESS_KEY, ''))}>`b")
 print("Origin's mirror export password:")
 print("`B333`<!24|mirror_origin_pw`>`b")
 print("Sync interval (minutes):")

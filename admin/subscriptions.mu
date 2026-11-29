@@ -10,7 +10,7 @@ user   = m.require_admin(token)
 action = os.environ.get("var_action", "")
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Category Subscriptions")
+print(f">{m.mu(m.site_name)} — Category Subscriptions")
 print(m.nav_bar(user, token, back_url=back))
 
 if action == "save_hour":

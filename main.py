@@ -3080,10 +3080,99 @@ def safe_int(value, default=0):
 
 def escape_micron(text):
     """Neutralize Micron's control character so user-submitted text can't
-    inject formatting, colors, or fake links into the rendered page."""
+    inject formatting, colors, or fake links into the rendered page.
+    Applied when content is SAVED. It is not enough on its own (see the
+    output helpers below) and older/imported/mirrored rows may predate it,
+    so every place that PRINTS user text also goes through mu*()."""
     if text is None:
         return ""
     return text.replace("`", "'")
+
+
+# ─────────────────────────────────────────────
+# Micron output escaping
+# ─────────────────────────────────────────────
+# Verified against NomadNet's MicronParser (tests/micron_render.py renders
+# pages with the real parser):
+#   * in running text only ` and \ are special: ` starts a command, \
+#     escapes the next character (so "C:\path" lost its backslash);
+#   * at the START of a line, # hides the whole line (comment), - replaces
+#     it with a divider, > makes it a heading, < resets the section depth;
+#     a leading \ cancels all of these;
+#   * a link label ends at the first ] — no escape possible there;
+#   * a form field's prefilled value ends at the first > and can't span
+#     lines — no escape possible there either.
+# One helper per context; every printed piece of user text goes through
+# the one that matches where it is printed.
+LINE_START_SPECIALS = ("#", ">", "<", "-")
+FIELD_GT = "\u203a"        # › stands in for > inside a prefilled form field
+FIELD_NEWLINE = "\u23ce"   # ⏎ stands in for a line break inside one
+
+
+def _mu_escape(text):
+    return str(text).replace("\\", "\\\\").replace("`", "\\`")
+
+
+def mu(text):
+    """User text for ONE line of running text (also safe right after a
+    heading's > markers or at the very start of a line). Line breaks
+    become spaces."""
+    if text is None:
+        return ""
+    s = _mu_escape(str(text).replace("\r", "").replace("\n", " "))
+    if s.startswith(LINE_START_SPECIALS):
+        s = "\\" + s
+    return s
+
+
+def mu_block(text):
+    """Multi-line user text (article body, comment, bio, ...): every line
+    escaped and guarded so none can turn into a comment, divider, heading
+    or depth reset. Returns one string with \\n line breaks."""
+    if text is None:
+        return ""
+    out = []
+    for line in str(text).replace("\r", "").split("\n"):
+        s = _mu_escape(line)
+        if s.startswith(LINE_START_SPECIALS):
+            s = "\\" + s
+        out.append(s)
+    return "\n".join(out)
+
+
+def mu_lines(text):
+    """mu_block() as a list, for callers that print line by line."""
+    return mu_block(text).split("\n")
+
+
+def mu_label(text):
+    """User text inside a link label `[LABEL`url]: the label ends at the
+    first ] and is shown verbatim (no \\-escapes), so brackets become
+    parentheses — a ] in a title used to cut the link short and print the
+    rest of it, session token included, as plain text."""
+    if text is None:
+        return ""
+    return (str(text).replace("`", "'").replace("]", ")").replace("[", "(")
+            .replace("\r", "").replace("\n", " "))
+
+
+def mu_field(text):
+    """Value for a prefilled form field `<N|name`VALUE>. The value ends at
+    the first > and must stay on one line, so > and line breaks are stood
+    in for by › and ⏎ — form_text() turns them back when the form is saved.
+    Before, a > silently truncated the value (saved truncated) and a line
+    break broke the field entirely (article with paragraphs uneditable)."""
+    if text is None:
+        return ""
+    return (str(text).replace("`", "'").replace(">", FIELD_GT)
+            .replace("\r", "").replace("\n", FIELD_NEWLINE))
+
+
+def form_text(raw, multiline=False):
+    """Reverse of mu_field() for a submitted form value: › back to >, and
+    ⏎ back to a line break (multiline fields) or a space (single-line)."""
+    s = (raw or "").replace(FIELD_GT, ">")
+    return s.replace(FIELD_NEWLINE, "\n" if multiline else " ")
 
 
 def mirror_banner():
@@ -3094,7 +3183,8 @@ def mirror_banner():
     origin_name = get_setting(MIRROR_ORIGIN_SITE_NAME_KEY, "") or "another nomadNews site"
     last_sync = get_setting(MIRROR_LAST_SYNC_AT_KEY, "")
     last_sync_s = fmt_time(last_sync) if last_sync else "never yet"
-    lines = [f"`Ff55MIRROR`f — read-only copy of `!{origin_name}`! ({lxmf_link(origin)})"]
+    # origin_name comes straight from the origin's sync payload
+    lines = [f"`Ff55MIRROR`f — read-only copy of `!{mu(origin_name)}`! ({lxmf_link(origin)})"]
     lines.append(f"`F777Last synced: {last_sync_s}`f")
     lines.append("-")
     return "\n".join(lines)
@@ -3219,11 +3309,18 @@ def author_display(article):
 
 
 def profile_link(username, user_id, token=""):
-    return f"`[{username}`{page_path}/profile.mu`uid={user_id}|session={token}]"
+    return f"`[{mu_label(username)}`{page_path}/profile.mu`uid={user_id}|session={token}]"
+
+
+def safe_color(color, default="777"):
+    """A 3-digit hex colour for `F/`B, else `default` — the colour is
+    spliced straight into a Micron command."""
+    color = str(color or "")
+    return color if re.fullmatch(r"[0-9a-fA-F]{3}", color) else default
 
 
 def category_badge(category):
-    return f"`F{category['color']}{category['icon']} {category['name']}`f"
+    return f"`F{safe_color(category['color'])}{mu(category['icon'])} {mu(category['name'])}`f"
 
 
 def breaking_badge(text="BREAKING NEWS"):
@@ -3233,22 +3330,28 @@ def breaking_badge(text="BREAKING NEWS"):
 
 
 def lxmf_link(address):
-    """Returns a clickable LXMF address link."""
-    if address:
-        return f"`[{address}`lxmf://{address}]"
-    return ""
+    """Returns a clickable LXMF address link (only for a valid 32-hex
+    address; anything else is shown as escaped text, never as a link)."""
+    if not address:
+        return ""
+    norm = normalize_lxmf_address(address)
+    if not norm:
+        return mu(address)
+    return f"`[{norm}`lxmf://{norm}]"
 
 
+# Status messages are plain text; several include user data (list names,
+# usernames, exception text), so they are always escaped here.
 def error(msg):
-    print(f"`Ff55{msg}`f")
+    print(f"`Ff55{mu(msg)}`f")
 
 
 def success(msg):
-    print(f"`F1a6{msg}`f")
+    print(f"`F1a6{mu(msg)}`f")
 
 
 def notice(msg):
-    print(f"`F4af{msg}`f")
+    print(f"`F4af{mu(msg)}`f")
 
 
 def require_login(token):
@@ -3281,10 +3384,10 @@ def require_backup_access(token):
 def print_header(subtitle=None):
     """Unified page header: site name + description, centered."""
     print("`c")
-    print(f"`!`F0af{site_name}`!`f")
-    print(f"`F777{site_description}`f")
+    print(f"`!`F0af{mu(site_name)}`!`f")
+    print(f"`F777{mu(site_description)}`f")
     if subtitle:
-        print(f"`F555{subtitle}`f")
+        print(f"`F555{mu(subtitle)}`f")
     print("`a")
     print("")
 

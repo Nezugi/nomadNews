@@ -11,7 +11,7 @@ action  = os.environ.get("var_action", "")
 uid_str = os.environ.get("var_uid", "")
 
 back = f"{m.page_path}/admin/admin.mu`session={token}"
-print(f">{m.site_name} — Editor Permissions")
+print(f">{m.mu(m.site_name)} — Editor Permissions")
 print(m.nav_bar(user, token, back_url=back))
 
 # (link key, DB column, display label)
@@ -77,7 +77,7 @@ if action == "toggle_user" and uid_str:
 if action == "set_title" and uid_str:
     try:
         uid = int(uid_str)
-        title = os.environ.get("field_editor_title", "").strip()[:40]
+        title = m.form_text(os.environ.get("field_editor_title", "")).strip()[:40]
         con = m.get_db()
         con.execute("UPDATE users SET editor_title=? WHERE id=?", (m.escape_micron(title), uid))
         con.commit()
@@ -123,12 +123,12 @@ print()
 print(">>User List")
 for u in users:
     badge = "`F1a6 Admin`f" if u["is_admin"] else "`F777 User`f"
-    title_tag = f"  `F4af({u['editor_title']})`f" if u["editor_title"] else ""
-    print(f"{badge}  `[{u['username']}`{m.page_path}/admin/permissions.mu`uid={u['id']}|session={token}]{title_tag}")
+    title_tag = f"  `F4af({m.mu(u['editor_title'])})`f" if u["editor_title"] else ""
+    print(f"{badge}  `[{m.mu_label(u['username'])}`{m.page_path}/admin/permissions.mu`uid={u['id']}|session={token}]{title_tag}")
 
 if sel_user:
     print()
-    print(f">>Permissions: {sel_user['username']}")
+    print(f">>Permissions: {m.mu(sel_user['username'])}")
 
     if sel_user["is_admin"]:
         print()
@@ -136,13 +136,13 @@ if sel_user:
 
     print()
     print(">>>Editor Title")
-    print(f"`F777Current:`f {sel_user['editor_title'] or '(none)'}")
-    print(f"`B333`<40|editor_title`{sel_user['editor_title']}>`b")
+    print(f"`F777Current:`f {m.mu(sel_user['editor_title']) or '(none)'}")
+    print(f"`B333`<40|editor_title`{m.mu_field(sel_user['editor_title'])}>`b")
     print(f"`[Set Title`{m.page_path}/admin/permissions.mu`*|action=set_title|uid={sel_user['id']}|session={token}]")
 
     print()
     print(">>>Node Identity")
-    print(f"`F777Current:`f {sel_user['identity_hash'] or '(none linked — this account cannot log in)'}")
+    print(f"`F777Current:`f {m.mu(sel_user['identity_hash']) or '(none linked — this account cannot log in)'}")
     print("`F777There is no password login on this site — linking an identity here")
     print("is the only way back in for an account that lost or never had one")
     print("(e.g. it can't just re-register, the username is already taken).`f")

@@ -30,16 +30,16 @@ if not editors:
 
 for ed in editors:
     title = ed["editor_title"] if ed["editor_title"] else ed["username"]
-    print(f">>`!{title}`!")
+    print(f">>`!{m.mu(title)}`!")
     if ed["editor_title"]:
-        print(f"`F777@{ed['username']}`f")
+        print(f"`F777@{m.mu(ed['username'])}`f")
     print(f"`[View Profile`{m.page_path}/profile.mu`uid={ed['id']}|session={token}]")
 
     # Same visibility rule as profile.mu: restricted categories' names and
     # article titles only for viewers who may see those categories.
     cats = [c for c in m.get_editor_categories(ed) if m.can_see_category(user, c)]
     if cats:
-        print(f"`F777Editor for: {', '.join(c['name'] for c in cats)}`f")
+        print(f"`F777Editor for: {m.mu(', '.join(c['name'] for c in cats))}`f")
 
     con = m.get_db()
     articles = con.execute("""
@@ -52,7 +52,7 @@ for ed in editors:
     if articles:
         for art in articles:
             cat = m.get_category(art["category_id"])
-            print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
+            print(f"{m.category_badge(cat)}  `[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
     else:
         print("`F777No published articles yet.`f")
     print()

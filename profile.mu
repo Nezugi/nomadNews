@@ -24,8 +24,8 @@ is_self = user and user["id"] == profile_user["id"]
 action  = os.environ.get("var_action", "")
 
 if is_self and action == "save":
-    display_name = os.environ.get("field_display_name", "").strip()
-    bio          = os.environ.get("field_bio", "").strip()
+    display_name = m.form_text(os.environ.get("field_display_name", "")).strip()
+    bio          = m.form_text(os.environ.get("field_bio", ""), multiline=True).strip()
     m.update_profile(profile_user["id"], display_name, bio)
     profile_user = m.get_user_by_id(profile_user["id"])
     m.success("Profile updated.")
@@ -37,13 +37,13 @@ if is_self and action == "unlink_lxmf":
 
 print()
 title = profile_user["editor_title"] if profile_user["editor_title"] else profile_user["username"]
-print(f">>`!{title}`!")
+print(f">>`!{m.mu(title)}`!")
 if profile_user["editor_title"]:
-    print(f"`F777@{profile_user['username']}`f")
+    print(f"`F777@{m.mu(profile_user['username'])}`f")
 print()
 
 if profile_user["bio"]:
-    print(profile_user["bio"])
+    print(m.mu_block(profile_user["bio"]))
     print()
 
 # Only a verified (owner-proven) address is ever shown or used.
@@ -56,7 +56,7 @@ if linked_address:
 # restricted categories' names or article titles to outsiders.
 editor_cats = [c for c in m.get_editor_categories(profile_user) if m.can_see_category(user, c)]
 if editor_cats:
-    print(f"`F777Editor for: {', '.join(c['name'] for c in editor_cats)}`f")
+    print(f"`F777Editor for: {m.mu(', '.join(c['name'] for c in editor_cats))}`f")
     print()
 
 print(">>Published Articles")
@@ -71,15 +71,15 @@ if not articles:
     print("`F777No published articles yet.`f")
 for art in articles:
     cat = m.get_category(art["category_id"])
-    print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
+    print(f"{m.category_badge(cat)}  `[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f")
 
 if is_self:
     print()
     print(">>Edit Profile")
     print("Display Name:")
-    print(f"`B333`<40|display_name`{profile_user['display_name']}>`b")
+    print(f"`B333`<40|display_name`{m.mu_field(profile_user['display_name'])}>`b")
     print("Bio:")
-    print(f"`B333`<50|bio`{profile_user['bio']}>`b")
+    print(f"`B333`<50|bio`{m.mu_field(profile_user['bio'])}>`b")
     print(f"`[Save`{m.page_path}/profile.mu`*|uid={profile_user['id']}|action=save|session={token}]")
 
     print()

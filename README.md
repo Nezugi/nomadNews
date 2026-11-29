@@ -91,7 +91,7 @@ python3 -m unittest discover -s tests   # all unit/regression tests (LXMF parts 
 python3 tests/smoke_pages.py     # renders every page for every role, fails on any traceback
 ```
 
-Both run against a throwaway copy of the code with its own temporary database — they never touch your node's data.
+Both run against a throwaway copy of the code with its own temporary database — they never touch your node's data. The Micron tests (`test_micron_escaping.py`, `test_micron_helpers.py`) render pages with NomadNet's own parser and are skipped if the `nomadnet` package isn't installed.
 
 ---
 

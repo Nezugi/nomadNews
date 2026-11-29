@@ -15,6 +15,6 @@ tags = m.get_visible_tags(user)
 if not tags:
     print("`F777No tags yet.`f")
 for t in tags:
-    print(f"`[#{t['name']}`{m.page_path}/tag.mu`id={t['id']}|session={token}]  `F777({t['article_count']})`f")
+    print(f"`[#{m.mu_label(t['name'])}`{m.page_path}/tag.mu`id={t['id']}|session={token}]  `F777({t['article_count']})`f")
 
 m.print_footer()

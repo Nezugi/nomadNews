@@ -53,7 +53,7 @@ print()
 
 if has_id:
     m.notice("Your node identity was detected.")
-    print(f"`F777Identity hash:`f {remote_id}")
+    print(f"`F777Identity hash:`f {m.mu(remote_id)}")
     print()
     print(">>Register with Node Identity")
     print()

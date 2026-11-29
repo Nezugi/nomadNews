@@ -27,7 +27,7 @@ if action == "remove":
     m.success("Removed from list.")
 
 print()
-print(f">>{lst['name']}")
+print(f">>{m.mu(lst['name'])}")
 print()
 
 articles = m.get_list_items(lid)
@@ -42,7 +42,7 @@ for art in articles:
     if art["status"] != "published" or not cat or not m.can_see_category(user, cat):
         print(f"`F777(article no longer available)`f  {remove_link}")
         continue
-    print(f"{m.category_badge(cat)}  `[{art['title']}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f  "
+    print(f"{m.category_badge(cat)}  `[{m.mu_label(art['title'])}`{m.page_path}/article.mu`id={art['id']}|session={token}]`f  "
           f"{remove_link}")
 
 m.print_footer()
