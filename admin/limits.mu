@@ -47,6 +47,12 @@ GROUPS = [
         ("rl_mirror_export_count",  "rl_mirror_export_count",  "Max MIRROR_EXPORT requests per sender, per window", ""),
         ("rl_mirror_export_window", "rl_mirror_export_window", "Window length", "seconds"),
     ]),
+    ("Wrong LXMF Passwords (publish password, mirror export password)", [
+        ("rl_pw_fail_sender_count",  "rl_pw_fail_sender_count",  "Max wrong passwords per sender, per window", ""),
+        ("rl_pw_fail_sender_window", "rl_pw_fail_sender_window", "Per-sender window length", "seconds"),
+        ("rl_pw_fail_global_count",  "rl_pw_fail_global_count",  "Max wrong passwords sitewide, per window", ""),
+        ("rl_pw_fail_global_window", "rl_pw_fail_global_window", "Sitewide window length", "seconds"),
+    ]),
     ("Category Subscriptions", [
         ("rl_subscribe_count",      "rl_subscribe_count",      "Max SUBSCRIBE/UNSUBSCRIBE per sender, per window", ""),
         ("rl_subscribe_window",     "rl_subscribe_window",     "Window length", "seconds"),

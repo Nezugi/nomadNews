@@ -159,9 +159,14 @@ def handle_mirror_export_request(pw_candidate, sender_hex):
         return None
     if not m.mirror_export_rate_ok(sender_hex):
         return "Too many mirror export requests right now. Please try again later."
-    if not m.verify_mirror_export_password(pw_candidate):
-        return "Incorrect mirror export password."
+    if not m.password_failure_ok(sender_hex, "mirror"):
+        return "Too many wrong mirror export passwords. Please try again later."
+    # Every attempt counts toward the per-sender request limit — before,
+    # only successful ones did, so wrong guesses were unlimited.
     m.record_mirror_export_action(sender_hex)
+    if not m.verify_mirror_export_password(pw_candidate):
+        m.record_password_failure(sender_hex, "mirror")
+        return "Incorrect mirror export password."
     data = m.get_mirror_export_data()
     return MIRROR_DATA_PREFIX + json.dumps(data)
 
@@ -425,7 +430,13 @@ def process_message(content, sender_hash):
             m.log_lxmf_submission(sender_hex, matched_user_id, cat_text, title,
                                    "rejected", "no publish password configured")
             return "Direct publishing isn't set up yet (no password configured)."
+        if not m.password_failure_ok(sender_hex, "publish"):
+            m.log_lxmf_submission(sender_hex, matched_user_id, cat_text, title,
+                                   "rejected", "too many wrong publish passwords")
+            return ("Too many wrong publish password attempts. Please try again later. "
+                    "Nothing was submitted.")
         if not m.verify_lxmf_publish_password(pw):
+            m.record_password_failure(sender_hex, "publish")
             m.log_lxmf_submission(sender_hex, matched_user_id, cat_text, title,
                                    "rejected", "wrong publish password")
             return "Wrong publish password. Nothing was submitted."
