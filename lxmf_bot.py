@@ -35,7 +35,11 @@
 # BACKUP has no password — it requires the sender's LXMF address to match
 # an account (set in your profile) that's an admin or has the
 # can_manage_backup permission (admin/permissions.mu). The full backup is
-# sent back as plain text in the reply message.
+# sent back as plain text in the reply message (never written to disk).
+#
+# Every message must carry a valid LXMF signature from a known sender
+# identity (see message_is_authentic()) — otherwise the sender address is
+# forgeable and is dropped before any command is looked at.
 #
 # WIPE is a two-password, two-message, same-sender-bound emergency feature
 # that irreversibly destroys the entire database, every file, AND this
@@ -132,12 +136,13 @@ def handle_backup_request(sender_hex):
     if not m.lxmf_backup_rate_ok(matched_user["id"]):
         return "You're requesting backups too fast. Please wait a while and try again."
 
-    filename = m.export_backup()
-    path = os.path.join(m.files_path, filename)
-    with open(path, "r", encoding="utf-8") as f:
-        backup_json = f.read()
+    # Built in memory and sent only as message text — deliberately NOT
+    # written to files_path (the node's public download directory): the
+    # requester gets their copy in the LXMF reply, a file on the server
+    # would only be one more copy that can leak.
+    backup_json = m.build_backup_json()
     m.record_lxmf_backup_action(matched_user["id"])
-    return f"Backup {filename}:\n\n{backup_json}"
+    return f"Backup {m._now()} UTC:\n\n{backup_json}"
 
 
 MIRROR_EXPORT_PREFIX = "MIRROR_EXPORT" + FIELD_SEP
@@ -265,6 +270,7 @@ def handle_latest(cat_text, count_text, sender_hex):
     count = m.safe_int(count_text, m.LATEST_DEFAULT_COUNT) if count_text else m.LATEST_DEFAULT_COUNT
     count = max(1, min(count, m.LATEST_MAX_COUNT))
     m.record_latest_action(sender_hex)
+    m.promote_due_scheduled_articles()
     articles = m.get_articles(category_id=category["id"], status="published", limit=count)
     if not articles:
         return f"No published articles in '{category['name']}' yet."
@@ -471,12 +477,44 @@ def process_message(content, sender_hash):
     return f'Submitted! "{title}" is waiting for editor review.'
 
 
+def message_is_authentic(message):
+    """True only if LXMF could verify the message's signature against the
+    claimed sender's known identity. LXMRouter hands EVERY message to the
+    delivery callback, including ones whose signature is invalid
+    (SIGNATURE_INVALID) or couldn't be checked because the sender's
+    identity isn't known yet (SOURCE_UNKNOWN) — in both cases source_hash
+    is just an unauthenticated claim anyone can put in a message. Every
+    sender-bound decision in this bot (mirror origin check, WIPE sender
+    binding, BACKUP permission lookup, account attribution, subscriptions)
+    depends on source_hash being real, so unverified messages are dropped
+    outright instead of being processed with a spoofable sender."""
+    return getattr(message, "signature_validated", False) is True
+
+
 def lxmf_delivery(message):
+    sender_hash = message.source_hash
+    if not message_is_authentic(message):
+        reason = getattr(message, "unverified_reason", None)
+        if reason == LXMF.LXMessage.SOURCE_UNKNOWN:
+            # Legitimate first contact from a sender whose announce we
+            # haven't seen yet: ask the network for their path/identity so
+            # a resend after it arrives can be verified. No reply is
+            # possible anyway — replying needs that same identity.
+            RNS.log("nomadNews: dropped message with unverifiable signature "
+                    "(sender identity unknown) — requesting path, sender can retry",
+                    RNS.LOG_NOTICE)
+            try:
+                RNS.Transport.request_path(sender_hash)
+            except Exception:
+                pass
+        else:
+            RNS.log("nomadNews: dropped message with INVALID signature (spoofed sender?)",
+                    RNS.LOG_WARNING)
+        return
     try:
         content = message.content_as_string() or ""
     except Exception:
         content = ""
-    sender_hash = message.source_hash
     RNS.log(f"nomadNews: message from {RNS.hexrep(sender_hash, delimit=False)}", RNS.LOG_INFO)
     try:
         reply_text = process_message(content, sender_hash)
@@ -576,6 +614,11 @@ def run_digest_if_due():
     """One check-and-maybe-send tick, called by digest_loop() every
     DIGEST_POLL_INTERVAL seconds. Kept as its own function (not inlined
     into the loop) so it's directly testable without a real sleep loop."""
+    # This process imports main.py once and then runs for days, so its
+    # import-time cleanup() never fires again — promote due scheduled
+    # articles here, before any digest is built from status='published'.
+    m.promote_due_scheduled_articles()
+
     if m.digest_force_send_requested():
         m.set_digest_force_send(False)
         _send_digest_to_all_subscribers()

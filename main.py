@@ -8,6 +8,7 @@ import hashlib
 import secrets
 import os
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 # ─────────────────────────────────────────────
@@ -310,6 +311,30 @@ def cleanup():
     con.execute("DELETE FROM article_views WHERE viewed_date < ?", (today,))
     con.commit()
     con.close()
+    promote_due_scheduled_articles()
+
+
+def promote_due_scheduled_articles():
+    """Flips every 'scheduled' article whose publish_at has passed to
+    'published'. Before this existed nothing ever made that transition, and
+    every listing filters on status='published' — scheduled articles simply
+    never appeared. published_at is set to the scheduled time (not the
+    moment of promotion), so ordering reflects when it was meant to go out
+    no matter whether the first request after that time came a minute or a
+    day later. Runs from cleanup() on every page request, and from the LXMF
+    bot before digests/LATEST, since the bot is a long-running process that
+    only imports main.py once. Returns the number of articles promoted."""
+    now = _now()
+    con = get_db()
+    cur = con.execute(
+        "UPDATE articles SET status='published', published_at=publish_at "
+        "WHERE status='scheduled' AND publish_at IS NOT NULL AND publish_at <= ?",
+        (now,)
+    )
+    con.commit()
+    promoted = cur.rowcount
+    con.close()
+    return promoted
 
 
 # ─────────────────────────────────────────────
@@ -634,11 +659,52 @@ def get_mirror_export_data():
     }
 
 
+def _table_columns(con, table):
+    return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+
+def _insert_rows(con, table, rows, overrides=None):
+    """Bulk-insert untrusted rows (mirror payload / backup file) safely.
+    Values were always bound as parameters, but column NAMES came straight
+    from the JSON keys and were spliced into the SQL text — a crafted key
+    like 'title) VALUES(1);DROP TABLE users;--' was SQL injection. Only
+    keys that are real columns of `table` (from PRAGMA table_info) are
+    used; unknown keys are ignored, which also keeps payloads from a newer
+    schema version (extra columns) importable. Values must be plain
+    scalars. `table` itself is never untrusted (callers pass constants).
+    Returns the number of rows inserted."""
+    if not isinstance(rows, list):
+        raise ValueError(f"'{table}' must be a list of rows")
+    valid = _table_columns(con, table)
+    count = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"'{table}' contains a row that is not an object")
+        row = dict(row)
+        if overrides:
+            row.update(overrides)
+        cols = [c for c in row if isinstance(c, str) and c in valid]
+        if not cols:
+            continue
+        for c in cols:
+            v = row[c]
+            if v is not None and not isinstance(v, (str, int, float)):
+                raise ValueError(f"'{table}.{c}' has an unsupported value type")
+        con.execute(
+            f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+            [row[c] for c in cols]
+        )
+        count += 1
+    return count
+
+
 def apply_mirror_sync_data(payload):
     """Mirror role: full-replace of MIRROR_CONTENT_TABLES from a
     MIRROR_EXPORT payload, inside one transaction — same pattern as
     import_backup(), scoped to content tables and re-attributing every
     author to the shared mirror-content pseudo user. Returns (ok, message)."""
+    if not isinstance(payload, dict):
+        return False, "Mirror sync failed, nothing was changed: payload is not an object"
     con = get_db()
     try:
         mirror_uid = get_or_create_mirror_content_user()
@@ -646,22 +712,16 @@ def apply_mirror_sync_data(payload):
         for table in reversed(MIRROR_CONTENT_TABLES):
             con.execute(f"DELETE FROM {table}")
 
-        def _insert(table, rows, overrides=None):
-            for row in rows:
-                row = dict(row)
-                if overrides:
-                    row.update(overrides)
-                cols = list(row.keys())
-                con.execute(
-                    f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                    [row[c] for c in cols]
-                )
-
-        _insert("categories", payload.get("categories", []))
-        _insert("tags", payload.get("tags", []))
-        _insert("articles", payload.get("articles", []), {"submitted_by": mirror_uid})
-        _insert("article_tags", payload.get("article_tags", []))
-        _insert("comments", payload.get("comments", []), {"user_id": mirror_uid})
+        # Review/edit/withdraw FKs are forced to NULL as well: the origin
+        # already sends them as None, but a mirror must never trust the
+        # payload to point them at real local accounts.
+        _insert_rows(con, "categories", payload.get("categories", []))
+        _insert_rows(con, "tags", payload.get("tags", []))
+        _insert_rows(con, "articles", payload.get("articles", []),
+                     {"submitted_by": mirror_uid, "reviewed_by": None,
+                      "edited_by": None, "withdrawn_by": None})
+        _insert_rows(con, "article_tags", payload.get("article_tags", []))
+        _insert_rows(con, "comments", payload.get("comments", []), {"user_id": mirror_uid})
 
         con.commit()
     except Exception as e:
@@ -2525,27 +2585,66 @@ SENSITIVE_SETTINGS_KEYS = {
     MIRROR_ORIGIN_PW_KEY,
 }
 
+# Settings that aren't secrets but are security- or connection-state:
+# whether the emergency wipe is armed (and a pending wipe request), the
+# mirror origin/export configuration (which node is linked to which), the
+# bot's own LXMF address, and digest bookkeeping. A backup file sits in the
+# node's public download directory, so none of this belongs in it; and on
+# restore, the live values of these keys are kept rather than overwritten
+# by whatever the file says.
+BACKUP_EXCLUDED_SETTING_PREFIXES = ("wipe_", "mirror_", "lxmf_", "digest_last_", "digest_force")
 
-def export_backup():
-    """Dump content-only tables (see BACKUP_TABLES) to a timestamped JSON
-    file under files_path and return its filename. No accounts, permissions,
-    or connection data (subscriptions, LXMF submission senders, reading
-    lists, vote records) are ever included — the resulting file is written
-    under the node's public file-download directory, so anything in here is
-    effectively published to anyone who finds the link. A restored install
-    needs a fresh admin login (see create_admin.py), fresh editor grants,
-    and a fresh LXMF publish password, same disaster-recovery pattern as
-    the post-WIPE recovery path."""
-    os.makedirs(files_path, exist_ok=True)
+
+def _backup_excludes_setting(key):
+    return key in SENSITIVE_SETTINGS_KEYS or str(key).startswith(BACKUP_EXCLUDED_SETTING_PREFIXES)
+
+
+def build_backup_data():
+    """Content-only snapshot (see BACKUP_TABLES) as a dict. Shared by the
+    web export (written to a file) and the LXMF BACKUP command (sent as
+    message text, never written to disk)."""
     con = get_db()
     data = {}
     for table in BACKUP_TABLES:
         rows = [dict(r) for r in con.execute(f"SELECT * FROM {table}").fetchall()]
         if table == "settings":
-            rows = [r for r in rows if r["key"] not in SENSITIVE_SETTINGS_KEYS]
+            rows = [r for r in rows if not _backup_excludes_setting(r["key"])]
         data[table] = rows
     con.close()
-    filename = f"nomadnews_backup_{_dt_now().strftime('%Y%m%d_%H%M%S')}.json"
+    return data
+
+
+def build_backup_json():
+    return json.dumps(build_backup_data(), indent=2)
+
+
+def backup_filename_is_guessable(filename):
+    """Backups made before the random suffix was added are named only by
+    their creation second (nomadnews_backup_YYYYMMDD_HHMMSS.json) — anyone
+    can enumerate those in the public download directory."""
+    return re.fullmatch(r"nomadnews_backup_\d{8}_\d{6}\.json", filename or "") is not None
+
+
+def export_backup():
+    """Dump content-only tables (see BACKUP_TABLES) to a JSON file under
+    files_path and return its filename. No accounts, permissions, or
+    connection data (subscriptions, LXMF submission senders, reading lists,
+    vote records, mirror/wipe configuration) are ever included.
+
+    files_path is the node's PUBLIC file-download directory and the file
+    DOES contain non-public content (restricted categories, pending/
+    rejected/withdrawn articles), so the filename carries 128 random bits:
+    the download link works only for someone who was shown it on the
+    backup page, it can't be enumerated or guessed from the creation time.
+
+    Restored onto a fresh install, it needs a fresh admin login (see
+    create_admin.py), fresh editor grants, and fresh LXMF/wipe/mirror
+    passwords, same disaster-recovery pattern as the post-WIPE recovery
+    path; restored onto the same install, those are kept (import_backup())."""
+    os.makedirs(files_path, exist_ok=True)
+    data = build_backup_data()
+    filename = (f"nomadnews_backup_{_dt_now().strftime('%Y%m%d_%H%M%S')}_"
+                f"{secrets.token_hex(16)}.json")
     with open(os.path.join(files_path, filename), "w") as f:
         json.dump(data, f, indent=2)
     return filename
@@ -2601,22 +2700,31 @@ def import_backup(filename):
     except Exception as e:
         return False, f"Invalid backup file: {e}"
 
+    if not isinstance(data, dict):
+        return False, "Invalid backup file: top level is not an object."
+
     con = get_db()
     total = 0
     try:
         con.execute("PRAGMA foreign_keys=OFF")
         for table in reversed(BACKUP_TABLES):
-            con.execute(f"DELETE FROM {table}")
+            if table == "settings":
+                # Secrets and security/connection state (wipe passwords and
+                # arming, LXMF publish password, mirror config) are never in
+                # a backup, so they must also survive a restore untouched —
+                # previously a restore silently deleted them, disarming the
+                # emergency wipe without any notice.
+                for r in con.execute("SELECT key FROM settings").fetchall():
+                    if not _backup_excludes_setting(r["key"]):
+                        con.execute("DELETE FROM settings WHERE key=?", (r["key"],))
+            else:
+                con.execute(f"DELETE FROM {table}")
         for table in BACKUP_TABLES:
-            for row in data.get(table, []):
-                row = dict(row)
-                cols = list(row.keys())
-                placeholders = ",".join("?" * len(cols))
-                con.execute(
-                    f"INSERT INTO {table} ({','.join(cols)}) VALUES ({placeholders})",
-                    [row[c] for c in cols]
-                )
-                total += 1
+            rows = data.get(table, [])
+            if table == "settings" and isinstance(rows, list):
+                rows = [r for r in rows
+                        if isinstance(r, dict) and not _backup_excludes_setting(r.get("key", ""))]
+            total += _insert_rows(con, table, rows)
         con.commit()
     except Exception as e:
         con.rollback()

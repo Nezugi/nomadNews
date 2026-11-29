@@ -33,7 +33,7 @@ Everything else — accounts, articles, comments, admin panel — is standard-li
 - **LXMF bot** (`lxmf_bot.py`) — submit articles, publish directly with a shared password, request a full backup, subscribe/unsubscribe to a category's daily digest, fetch a category's latest articles on demand, and (if enabled) an emergency wipe command — see below
 - **Website subscribe links** — logged-in users with an LXMF address on their profile can subscribe/unsubscribe straight from the category pages, no LXMF message needed
 - **Mirror mode** — let another nomadNews node mirror this site's public content (or mirror another node yourself), periodic LXMF sync, read-only on the mirror side
-- **Backup & restore** — content-only export/import (no accounts, permissions, or connection data — the file sits in the node's public download directory)
+- **Backup & restore** — content-only export/import (no accounts, permissions, passwords, or connection data such as wipe/mirror/LXMF configuration). The file sits in the node's public download directory under a random, unguessable name; LXMF `BACKUP` replies are sent as message text only and never written to disk. A restore keeps the node's current passwords and wipe/mirror settings
 - **Emergency wipe** — two-password, two-message LXMF flow that irreversibly destroys the database and files, for the scenario where the node itself has been discovered
 - **Site-wide rate limiting & hard caps**, all admin-tunable, defaults sized for a Raspberry Pi 4
 - **Admin panel** — site settings, categories, groups, permissions, default rights, breaking news, rejected/withdrawn archives, backup, protection limits, LXMF submissions, mirror settings, category subscriptions, emergency wipe
@@ -78,6 +78,17 @@ python3 lxmf_bot.py
 ```
 
 Required for article submission over LXMF, category subscriptions and the daily digest, on-demand `LATEST` lookups, LXMF backups, mirror mode, and the emergency wipe command. Everything else (the website itself) works without it. Send `HELP` to the bot's address for the full command list available to an ordinary sender.
+
+**Sender verification:** the bot only processes messages whose LXMF signature it could verify. LXMF delivers every message to the application, including ones with a forged sender address — and BACKUP permissions, the mirror origin check, the WIPE sender binding, account attribution and subscriptions all depend on that address being real. A message from a sender whose identity the node hasn't learned yet (no announce received) is dropped too; the bot requests a path to that sender, so resending a little later works. No reply is possible in that case anyway, since replying needs the same identity.
+
+### Tests
+
+```bash
+python3 tests/test_critical.py   # unit/regression tests (LXMF parts need rns + lxmf)
+python3 tests/smoke_pages.py     # renders every page for every role, fails on any traceback
+```
+
+Both run against a throwaway copy of the code with its own temporary database — they never touch your node's data.
 
 ---
 

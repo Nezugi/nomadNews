@@ -33,9 +33,13 @@ if action == "delete" and is_admin:
 
 print()
 print(">>Export")
-print("`F777Creates a snapshot of all articles, users, categories, comments,")
-print("permissions and settings (passwords are never included) as a")
-print("downloadable file.`f")
+print("`F777Creates a snapshot of all categories, articles (every status, incl.")
+print("restricted categories), comments, tags, groups and site settings as a")
+print("downloadable file. Accounts, permissions, passwords and wipe/mirror/LXMF")
+print("configuration are never included.`f")
+print("`Fca4The file lies in the node's public download directory under a random,")
+print("unguessable name — only share its download link with people who may read")
+print("everything in it, and delete files you no longer need.`f")
 print()
 print(f"`[Create Backup Now`{m.page_path}/admin/backup.mu`action=export|session={token}]")
 
@@ -56,6 +60,9 @@ if not files:
     print("`F777No backup files yet.`f")
 for fname in files:
     print(f"`!{fname}`!")
+    if m.backup_filename_is_guessable(fname):
+        print("`Ff55Old backup with a guessable name (creation time only) — anyone can`f")
+        print("`Ff55download it from the public file directory. Delete it.`f")
     if is_admin:
         print(f"`[Download`{m.file_path}/{fname}]  "
               f"`[Import This`{m.page_path}/admin/backup.mu`*|action=import|file={fname}|session={token}]  "
