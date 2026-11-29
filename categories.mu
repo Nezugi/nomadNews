@@ -21,7 +21,7 @@ if action_msg:
     (m.success if action_ok else m.error)(action_msg)
     print()
 
-address = (user["lxmf_address"] or "").strip().lower() if user else ""
+address = m.verified_lxmf_address(user)
 
 for cat in m.get_visible_categories(user):
     print(f"{m.category_badge(cat)}  `[view`{m.page_path}/category.mu`id={cat['id']}|session={token}]")
@@ -29,7 +29,7 @@ for cat in m.get_visible_categories(user):
         print(f"`F777{cat['description']}`f")
     if user and cat["visibility"] == "public":
         if not address:
-            print("`F777Set your LXMF address in your profile to subscribe.`f")
+            print("`F777Link your LXMF address on your profile to subscribe.`f")
         elif m.is_subscribed(address, cat["id"]):
             print(f"`[Unsubscribe`{m.page_path}/categories.mu`action=web_unsubscribe|cat_id={cat['id']}|session={token}]")
         else:

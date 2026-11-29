@@ -31,7 +31,8 @@ Everything else — accounts, articles, comments, admin panel — is standard-li
 - **Groups** for gating restricted categories
 - **Identity-only login** — no password login at all; a NomadNet node identity is a live cryptographic proof of possession, not a server-stored secret, so there's nothing to crack if the database is ever copied
 - **LXMF bot** (`lxmf_bot.py`) — submit articles, publish directly with a shared password, request a full backup, subscribe/unsubscribe to a category's daily digest, fetch a category's latest articles on demand, and (if enabled) an emergency wipe command — see below
-- **Website subscribe links** — logged-in users with an LXMF address on their profile can subscribe/unsubscribe straight from the category pages, no LXMF message needed
+- **Website subscribe links** — logged-in users with a linked LXMF address can subscribe/unsubscribe straight from the category pages, no LXMF message needed
+- **LXMF address linking with proof of ownership** — the profile page shows a one-time code; sending `VERIFY/-/<code>` to the bot links the address the message came from. Only linked addresses count for submission credit, LXMF backups and website subscriptions; nobody can claim an address they don't control
 - **Mirror mode** — let another nomadNews node mirror this site's public content (or mirror another node yourself), periodic LXMF sync, read-only on the mirror side
 - **Backup & restore** — content-only export/import (no accounts, permissions, passwords, or connection data such as wipe/mirror/LXMF configuration). The file sits in the node's public download directory under a random, unguessable name; LXMF `BACKUP` replies are sent as message text only and never written to disk. A restore keeps the node's current passwords and wipe/mirror settings
 - **Emergency wipe** — two-password, two-message LXMF flow that irreversibly destroys the database and files, for the scenario where the node itself has been discovered
