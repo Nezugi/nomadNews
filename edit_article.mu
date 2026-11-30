@@ -76,6 +76,8 @@ if action == "toggle_breaking" and m.can_breaking_news(user, art["category_id"])
         m.success("Marked as Breaking News.")
     art = m.get_article(aid)
 
+PIN_MAX_DAYS = 30
+
 if action == "pin" and m.can_publish(user, art["category_id"]):
     from datetime import datetime, timedelta
     days = os.environ.get("var_days", "1")
@@ -83,6 +85,10 @@ if action == "pin" and m.can_publish(user, art["category_id"]):
         days_i = int(days)
     except ValueError:
         days_i = 1
+    # The page only offers 1/3/7 days, but the value comes from the link: an
+    # unbounded number crashed the page (timedelta overflow) and a negative
+    # one "pinned" into the past.
+    days_i = max(1, min(days_i, PIN_MAX_DAYS))
     until = (datetime.utcnow() + timedelta(days=days_i)).strftime("%Y-%m-%dT%H:%M:%S")
     m.set_pinned(aid, until)
     m.success(f"Pinned for {days_i} day(s).")

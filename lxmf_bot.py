@@ -540,7 +540,10 @@ def lxmf_delivery(message):
         content = message.content_as_string() or ""
     except Exception:
         content = ""
-    RNS.log(f"nomadNews: message from {RNS.hexrep(sender_hash, delimit=False)}", RNS.LOG_INFO)
+    # No sender address in the log: logs (tmux scrollback, the Reticulum
+    # logfile) live outside the database and survive the emergency WIPE, so
+    # logging every sender would keep a list of who contacted this node.
+    RNS.log("nomadNews: message received", RNS.LOG_DEBUG)
     try:
         reply_text = process_message(content, sender_hash)
     except Exception as e:
@@ -629,7 +632,7 @@ def _send_digest_to_all_subscribers():
                 send_to_address(sender_hex, text)
                 sent += 1
         except Exception as e:
-            RNS.log(f"nomadNews: failed to send digest to {sender_hex}: {e}", RNS.LOG_ERROR)
+            RNS.log(f"nomadNews: failed to send a digest: {e}", RNS.LOG_ERROR)
     m.set_digest_last_run_at(m._now())
     m.set_digest_last_sent_date(m._today())
     RNS.log(f"nomadNews: daily digest sent to {sent} subscriber(s)", RNS.LOG_INFO)
